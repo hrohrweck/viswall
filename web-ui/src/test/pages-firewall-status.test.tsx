@@ -1,11 +1,12 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
 import { server } from './msw/node'
 import { useInstanceStore } from '../stores/instance'
+import { parseUtc } from '../lib/date'
 import { FirewallRules } from '../pages/FirewallRules'
 
 /**
@@ -130,7 +131,7 @@ describe('FirewallRules status passthrough', () => {
 
     expect(screen.getByText('Validation mode')).toBeInTheDocument()
     expect(screen.getByText('ON')).toBeInTheDocument()
-    expect(screen.getByText(new Date(lastApplied).toLocaleString())).toBeInTheDocument()
+    expect(screen.getByText(parseUtc(lastApplied).toLocaleString())).toBeInTheDocument()
   })
 
   it('hides last-applied and validation-mode rows for the unreachable sentinel', async () => {
@@ -202,5 +203,83 @@ describe('FirewallRules rollback control', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
     expect(capturedPath).toBe('')
+  })
+})
+
+
+/* -------------------------------------------------------------------------- */
+/*  Stats polling backoff                                                      */
+/* -------------------------------------------------------------------------- */
+
+async function advance(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+}
+
+async function flushUntil(check: () => boolean, rounds = 30) {
+  for (let i = 0; i < rounds; i += 1) {
+    if (check()) return
+    await advance(0)
+  }
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('FirewallRules stats polling', () => {
+  it('polls every 30s while the agent is reachable', async () => {
+    let statsFetches = 0
+    server.use(
+      http.get('/api/v1/firewall/stats/:instanceId', () => {
+        statsFetches += 1
+        return HttpResponse.json(onlineStats)
+      }),
+    )
+
+    vi.useFakeTimers()
+    const Wrapper = createWrapper()
+    render(<FirewallRules />, { wrapper: Wrapper })
+
+    await flushUntil(() => statsFetches === 1)
+    expect(statsFetches).toBe(1)
+
+    await advance(30_000)
+    await flushUntil(() => statsFetches === 2)
+    expect(statsFetches).toBe(2)
+  })
+
+  it('backs off to 120s when the agent is unreachable', async () => {
+    let statsFetches = 0
+    server.use(
+      http.get('/api/v1/firewall/stats/:instanceId', () => {
+        statsFetches += 1
+        return HttpResponse.json(offlineStats)
+      }),
+    )
+
+    vi.useFakeTimers()
+    const Wrapper = createWrapper()
+    render(<FirewallRules />, { wrapper: Wrapper })
+
+    await flushUntil(() => statsFetches === 1)
+    expect(statsFetches).toBe(1)
+
+    await advance(30_000)
+    await advance(0)
+    expect(statsFetches).toBe(1)
+
+    await advance(30_000)
+    await advance(0)
+    expect(statsFetches).toBe(1)
+
+    await advance(30_000)
+    await advance(0)
+    expect(statsFetches).toBe(1)
+
+    await advance(30_000)
+    await flushUntil(() => statsFetches === 2)
+    expect(statsFetches).toBe(2)
   })
 })

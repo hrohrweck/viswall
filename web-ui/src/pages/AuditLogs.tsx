@@ -12,6 +12,7 @@ import {
   Badge,
 } from '../components/ui'
 import { format } from 'date-fns'
+import { parseUtc } from '../lib/date'
 import type { AuditLog } from '../types'
 
 /* ── Action variant map ── */
@@ -96,7 +97,7 @@ export function AuditLogs() {
       className: 'whitespace-nowrap',
       render: (log: AuditLog) => (
         <span className="font-mono text-xs text-on-surface-muted">
-          {format(new Date(log.timestamp), 'yyyy-MM-dd HH:mm:ss')}
+          {format(parseUtc(log.timestamp), 'yyyy-MM-dd HH:mm:ss')}
         </span>
       ),
     },

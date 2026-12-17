@@ -8,6 +8,7 @@ import { http, HttpResponse } from 'msw'
 import { MailDomainDetail } from '../pages/Mail/MailDomainDetail'
 import { toast } from 'sonner'
 import { useInstanceStore } from '../stores/instance'
+import { parseUtc } from '../lib/date'
 import { server } from './msw/node'
 
 /* ------------------------------------------------------------------ */
@@ -215,6 +216,25 @@ describe('DNS Settings live check', () => {
     // checked_at surfaced in the header
     await waitFor(() => {
       expect(screen.getByText(/Last checked:/)).toBeInTheDocument()
+    })
+  })
+
+  it('renders naive checked_at as UTC', async () => {
+    await openDnsTab()
+    server.use(
+      http.post('*/mail/domains/:domainId/dns-check', () =>
+        HttpResponse.json({ ...dnsCheck, checked_at: '2026-11-08T12:00:00' }),
+      ),
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: /check dns/i }))
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          `Last checked: ${parseUtc('2026-11-08T12:00:00').toLocaleString()}`,
+        ),
+      ).toBeInTheDocument()
     })
   })
 

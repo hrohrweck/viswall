@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Brain, RefreshCw, CheckCircle, AlertTriangle, Inbox, Shield, XCircle } from 'lucide-react'
 import { useMailMessages, useReclassifyMessage, useMessageAction } from '../../hooks/useApi'
 import { DataTable, EmptyState, ConfirmDialog, toast, Badge } from '../../components/ui'
+import { getErrMsg } from '../../lib/utils'
 import type { MailMessage } from '../../types'
 
 interface MailClassificationViewProps {
@@ -93,15 +94,19 @@ export function MailClassificationView({ domainId }: MailClassificationViewProps
 
   const handleAction = async () => {
     if (!actionTarget || !actionType) return
-    if (actionType === 'reclassify') {
-      await reclassifyMutation.mutateAsync()
-      toast.success('Message reclassified')
-    } else {
-      await actionMutation.mutateAsync({ action: actionType, reason: `Admin override: ${actionType}` })
-      toast.success(`Message ${actionType === 'deliver' ? 'delivered' : 'quarantined'}`)
+    try {
+      if (actionType === 'reclassify') {
+        await reclassifyMutation.mutateAsync()
+        toast.success('Message reclassified')
+      } else {
+        await actionMutation.mutateAsync({ action: actionType, reason: `Admin override: ${actionType}` })
+        toast.success(`Message ${actionType === 'deliver' ? 'delivered' : 'quarantined'}`)
+      }
+      setActionTarget(null)
+      setActionType('')
+    } catch (e) {
+      toast.error(getErrMsg(e))
     }
-    setActionTarget(null)
-    setActionType('')
   }
 
   return (

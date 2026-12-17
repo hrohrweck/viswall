@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
@@ -12,6 +12,7 @@ import { VPNSiteToSite } from '../pages/VPN/VPNSiteToSite'
 import { vpnServers, vpnClients } from './msw/fixtures'
 import { server } from './msw/node'
 import { toast } from 'sonner'
+import { VPNStatus } from '../types'
 
 /* ------------------------------------------------------------------ */
 /*  sonner mock                                                        */
@@ -406,6 +407,79 @@ describe('SiteToSite initialize validation', () => {
         'Site-to-site tunnel already exists for this instance',
       )
     })
+  })
+})
+
+/* ================================================================== */
+/*  9 — Uptime card shows real uptime only while running               */
+/* ================================================================== */
+
+describe('VPNServerDetail uptime card', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-16T18:00:00Z'))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('shows elapsed time since started_at (naive UTC) for a running server', async () => {
+    server.use(
+      http.get('/api/v1/vpn/servers/detail/:serverId', () =>
+        HttpResponse.json({
+          ...vpnServers[0],
+          status: VPNStatus.RUNNING,
+          started_at: '2026-12-16T15:00:00',
+        }),
+      ),
+    )
+    renderVPNServerDetail(1)
+
+    await waitFor(() => {
+      expect(screen.getByText('wg-site-a')).toBeInTheDocument()
+    })
+    const uptimeLabel = screen.getByText('Uptime')
+    expect(uptimeLabel.nextElementSibling?.textContent).toBe('3h')
+  })
+
+  it('shows an em dash for a stopped server even with a started_at', async () => {
+    server.use(
+      http.get('/api/v1/vpn/servers/detail/:serverId', () =>
+        HttpResponse.json({
+          ...vpnServers[0],
+          status: VPNStatus.STOPPED,
+          started_at: '2026-12-16T15:00:00',
+        }),
+      ),
+    )
+    renderVPNServerDetail(1)
+
+    await waitFor(() => {
+      expect(screen.getByText('wg-site-a')).toBeInTheDocument()
+    })
+    const uptimeLabel = screen.getByText('Uptime')
+    expect(uptimeLabel.nextElementSibling?.textContent).toBe('—')
+  })
+
+  it('shows an em dash for a running server without started_at', async () => {
+    const { started_at: _omit, ...runningWithoutStart } = vpnServers[0]
+    void _omit
+    server.use(
+      http.get('/api/v1/vpn/servers/detail/:serverId', () =>
+        HttpResponse.json({
+          ...runningWithoutStart,
+          status: VPNStatus.RUNNING,
+        }),
+      ),
+    )
+    renderVPNServerDetail(1)
+
+    await waitFor(() => {
+      expect(screen.getByText('wg-site-a')).toBeInTheDocument()
+    })
+    const uptimeLabel = screen.getByText('Uptime')
+    expect(uptimeLabel.nextElementSibling?.textContent).toBe('—')
   })
 })
 

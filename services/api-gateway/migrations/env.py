@@ -17,6 +17,11 @@ if project_root not in sys.path:
 
 from shared.models import Base
 
+# migration_lock lives in this migrations/ directory, not on PYTHONPATH;
+# load it by path so concurrent alembic runners serialize on the advisory lock.
+sys.path.insert(0, os.path.dirname(__file__))
+from migration_lock import acquire_migration_lock
+
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
@@ -70,6 +75,7 @@ def do_run_migrations(connection: Connection) -> None:
     context.configure(connection=connection, target_metadata=target_metadata)
 
     with context.begin_transaction():
+        acquire_migration_lock(connection)
         context.run_migrations()
 
 

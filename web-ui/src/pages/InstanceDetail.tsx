@@ -13,12 +13,13 @@ import {
   Modal,
   Field,
   Input,
-  Textarea,
   toast,
 } from '../components/ui'
 import { useState } from 'react'
 import { formatDistanceToNow } from 'date-fns'
 import { useAuthStore } from '../stores/auth'
+import { getErrMsg } from '../lib/utils'
+import { parseUtc } from '../lib/date'
 
 export function InstanceDetail() {
   const { id } = useParams()
@@ -33,7 +34,6 @@ export function InstanceDetail() {
   const [showDelete, setShowDelete] = useState(false)
   const [showEdit, setShowEdit] = useState(false)
   const [editName, setEditName] = useState('')
-  const [editDescription, setEditDescription] = useState('')
   const [revealedKey, setRevealedKey] = useState<string | null>(null)
 
   if (isLoading) return <PageSkeleton />
@@ -53,20 +53,28 @@ export function InstanceDetail() {
   }
 
   const handleDelete = async () => {
-    await deleteMutation.mutateAsync(instance.id)
-    navigate('/instances')
+    try {
+      await deleteMutation.mutateAsync(instance.id)
+      toast.success('Instance deleted')
+      navigate('/instances')
+    } catch (e) {
+      toast.error(getErrMsg(e))
+    }
   }
 
   const openEdit = () => {
     setEditName(instance.name)
-    setEditDescription('')
     setShowEdit(true)
   }
 
   const handleEdit = async () => {
-    await updateMutation.mutateAsync({ id: instance.id, name: editName })
-    toast.success('Instance updated')
-    setShowEdit(false)
+    try {
+      await updateMutation.mutateAsync({ id: instance.id, name: editName })
+      toast.success('Instance updated')
+      setShowEdit(false)
+    } catch (e) {
+      toast.error(getErrMsg(e))
+    }
   }
 
   return (
@@ -103,7 +111,7 @@ export function InstanceDetail() {
               <dt className="text-sm text-on-surface-muted">Last Seen</dt>
               <dd className="text-sm text-on-surface">
                 {instance.last_seen
-                  ? formatDistanceToNow(new Date(instance.last_seen), { addSuffix: true })
+                  ? formatDistanceToNow(parseUtc(instance.last_seen), { addSuffix: true })
                   : 'Never'}
               </dd>
             </div>
@@ -222,13 +230,6 @@ export function InstanceDetail() {
               value={editName}
               onChange={(e) => setEditName(e.target.value)}
               placeholder="Instance name"
-            />
-          </Field>
-          <Field label="Description" helper="Optional description for this instance">
-            <Textarea
-              value={editDescription}
-              onChange={(e) => setEditDescription(e.target.value)}
-              placeholder="Optional description..."
             />
           </Field>
           <div className="flex justify-end gap-3 pt-2">

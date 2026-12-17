@@ -45,6 +45,9 @@ services:
       METRICS_COLLECTOR_ENABLED: ${METRICS_COLLECTOR_ENABLED:-true}
       METRICS_INTERVAL: ${METRICS_INTERVAL:-60}
       METRICS_RETENTION_DAYS: ${METRICS_RETENTION_DAYS:-30}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
     ports:
       - "127.0.0.1:8010:8000"
     depends_on:
@@ -187,6 +190,7 @@ services:
   # Mail service (Exim MTA + Dovecot IMAP/POP3/LMTP, Postgres-backed).
   # Under the "mail" profile so a plain `up` does NOT bind mail ports unless
   # explicitly enabled. Start with: docker compose --profile mail up -d mail-service
+  # Profile-gated (--profile mail); the two mail-only variables have defaults so the manager-only stack starts from .env.example.
   mail-service:
     profiles: ["mail"]
     build:
@@ -198,7 +202,7 @@ services:
       DB_NAME: viswall
       DB_USER: viswall
       DB_PASS: ${DB_PASSWORD:?DB_PASSWORD is required}
-      EXIM_HOSTNAME: ${MAIL_HOSTNAME:?MAIL_HOSTNAME is required}
+      EXIM_HOSTNAME: ${MAIL_HOSTNAME:-mail.example.com}
       INSTANCE_API_KEY: ${INSTANCE_API_KEY:-dev-key}
     ports:
       - "25:25"
@@ -209,8 +213,8 @@ services:
       - "993:993"
       - "995:995"
     volumes:
-      - ${LETSENCRYPT_LIVE:?LETSENCRYPT_LIVE is required}/fullchain.pem:/viswall/certs/server.crt:ro
-      - ${LETSENCRYPT_LIVE:?LETSENCRYPT_LIVE is required}/privkey.pem:/viswall/certs/server.key:ro
+      - ${LETSENCRYPT_LIVE:-/etc/letsencrypt/live/mail.example.com}/fullchain.pem:/viswall/certs/server.crt:ro
+      - ${LETSENCRYPT_LIVE:-/etc/letsencrypt/live/mail.example.com}/privkey.pem:/viswall/certs/server.key:ro
       - ../../dkim:/opt/viswall/dkim-staging
       - mail_data:/var/mail
       - exim_spool:/var/spool/exim4

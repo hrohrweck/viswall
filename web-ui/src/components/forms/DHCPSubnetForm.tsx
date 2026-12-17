@@ -2,7 +2,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Button, Field, Input, Select } from '../ui'
-import { hostname, intString, ipList, ipv4OrCidr, ipv6OrCidr } from '../../lib/validation'
+import { intString, ipList, ipv4OrCidr, ipv6OrCidr, nonEmptyName } from '../../lib/validation'
 import { DHCPSubnetType } from '../../types'
 import type { DHCPSubnetCreate } from '../../types'
 
@@ -13,7 +13,7 @@ interface DHCPSubnetFormProps {
 
 const schema = z
   .object({
-    name: hostname,
+    name: nonEmptyName,
     subnet: z.string(),
     type: z.nativeEnum(DHCPSubnetType),
     routers: ipList,

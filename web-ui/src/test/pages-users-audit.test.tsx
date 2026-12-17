@@ -1,15 +1,38 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
 import { server } from './msw/node'
+import { toast } from 'sonner'
 import { useAuthStore } from '../stores/auth'
 import { users, auditLogs } from './msw/fixtures'
 import { Users } from '../pages/Users'
 import { AuditLogs } from '../pages/AuditLogs'
+import { format } from 'date-fns'
+import { parseUtc } from '../lib/date'
 import type { AuditLog } from '../types'
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+    loading: vi.fn(),
+    dismiss: vi.fn(),
+    message: vi.fn(),
+    promise: vi.fn(),
+    custom: vi.fn(),
+  },
+  Toaster: () => null,
+}))
+
+beforeEach(() => {
+  vi.mocked(toast.success).mockClear()
+  vi.mocked(toast.error).mockClear()
+})
 
 /* -------------------------------------------------------------------------- */
 /*  Helpers                                                                    */
@@ -98,6 +121,105 @@ describe('Users', () => {
       expect(deleteCalled).toBe(true)
     })
   })
+
+  it('creating a user with a 201 handler shows "User created" and closes the modal', async () => {
+    useAuthStore.setState({ token: 'test', user: { id: 1, username: 'admin', email: 'a@b.c', role: 'admin' } })
+    server.use(
+      http.post('/api/v1/users', () =>
+        HttpResponse.json(
+          { ...users[0], id: 3, username: 'newuser', email: 'new@viswall.test', role: 'user' },
+          { status: 201 },
+        ),
+      ),
+    )
+
+    const Wrapper = createWrapper()
+    render(<Users />, { wrapper: Wrapper })
+
+    await screen.findByText('admin')
+
+    await userEvent.click(screen.getByRole('button', { name: /add user/i }))
+    const dialog = await screen.findByRole('dialog')
+
+    await userEvent.type(within(dialog).getByLabelText(/username/i), 'newuser')
+    await userEvent.type(within(dialog).getByLabelText(/email/i), 'new@viswall.test')
+    await userEvent.click(within(dialog).getByRole('button', { name: /^create user$/i }))
+
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith('User created')
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+  })
+
+  it('own row switch is disabled and another user switch is enabled', async () => {
+    useAuthStore.setState({ token: 'test', user: { id: 1, username: 'admin', email: 'a@b.c', role: 'admin' } })
+
+    const Wrapper = createWrapper()
+    render(<Users />, { wrapper: Wrapper })
+
+    await screen.findByText('admin')
+
+    const ownSwitch = screen.getByRole('switch', { name: /toggle active for admin/i })
+    expect(ownSwitch).toBeDisabled()
+    expect(ownSwitch).toHaveAttribute('title', 'You cannot deactivate your own account')
+
+    const otherSwitch = screen.getByRole('switch', { name: /toggle active for auditor/i })
+    expect(otherSwitch).toBeEnabled()
+  })
+
+  it('create failure with 500 shows the server message and keeps the modal open', async () => {
+    useAuthStore.setState({ token: 'test', user: { id: 1, username: 'admin', email: 'a@b.c', role: 'admin' } })
+    server.use(
+      http.post('/api/v1/users', () =>
+        HttpResponse.json({ detail: 'Username already exists' }, { status: 500 }),
+      ),
+    )
+
+    const Wrapper = createWrapper()
+    render(<Users />, { wrapper: Wrapper })
+
+    await screen.findByText('admin')
+
+    await userEvent.click(screen.getByRole('button', { name: /add user/i }))
+    const dialog = await screen.findByRole('dialog')
+
+    await userEvent.type(within(dialog).getByLabelText(/username/i), 'newuser')
+    await userEvent.type(within(dialog).getByLabelText(/email/i), 'new@viswall.test')
+    await userEvent.click(within(dialog).getByRole('button', { name: /^create user$/i }))
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Username already exists')
+    })
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('toggle failure with 400 shows the own-account message', async () => {
+    useAuthStore.setState({ token: 'test', user: { id: 1, username: 'admin', email: 'a@b.c', role: 'admin' } })
+    server.use(
+      http.patch('/api/v1/users/:id', () =>
+        HttpResponse.json(
+          { detail: 'You cannot deactivate your own account' },
+          { status: 400 },
+        ),
+      ),
+    )
+
+    const Wrapper = createWrapper()
+    render(<Users />, { wrapper: Wrapper })
+
+    await screen.findByText('admin')
+
+    await userEvent.click(screen.getByRole('switch', { name: /toggle active for auditor/i }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: /^deactivate$/i }))
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('You cannot deactivate your own account')
+    })
+  })
 })
 
 /* -------------------------------------------------------------------------- */
@@ -175,6 +297,24 @@ describe('AuditLogs', () => {
     // The other two should still be there
     expect(screen.getByText('firewall.rule.create on firewall_rule #5')).toBeInTheDocument()
     expect(screen.getByText('user.update on user #2')).toBeInTheDocument()
+  })
+
+  it('renders naive API timestamps as UTC', async () => {
+    useAuthStore.setState({ token: 'test', user: { id: 1, username: 'admin', email: 'a@b.c', role: 'admin' } })
+
+    const naiveLogs: AuditLog[] = [
+      { id: 30, user_id: 1, instance_id: null, action: 'auth.login', resource_type: 'user', resource_id: '1', old_value: null, new_value: null, ip_address: '10.0.0.1', timestamp: '2026-01-12T00:00:00' },
+    ]
+
+    server.use(http.get('/api/v1/audit', () => HttpResponse.json(naiveLogs)))
+
+    const Wrapper = createWrapper()
+    render(<AuditLogs />, { wrapper: Wrapper })
+
+    await screen.findByText('auth.login on user #1')
+    expect(
+      screen.getByText(format(parseUtc('2026-01-12T00:00:00'), 'yyyy-MM-dd HH:mm:ss')),
+    ).toBeInTheDocument()
   })
 
   it('resolves user names and shows fallback for deleted user', async () => {

@@ -282,16 +282,16 @@ export interface NATRule {
 
 export interface NATRuleCreate {
   name: string
-  description?: string
+  description?: string | null
   enabled?: boolean
   type?: NATType
-  interface?: string
-  source_network?: string
-  dest_network?: string
-  to_source?: string
-  to_destination?: string
-  service_protocol?: string
-  service_ports?: string
+  interface?: string | null
+  source_network?: string | null
+  dest_network?: string | null
+  to_source?: string | null
+  to_destination?: string | null
+  service_protocol?: string | null
+  service_ports?: string | null
 }
 
 export interface InterfaceRoute {
@@ -603,6 +603,7 @@ export interface VPNServer {
   push_routes: string[];
   internet_redirect: boolean;
   status: VPNStatus;
+  started_at?: string | null;
   config: Record<string, unknown>;
   connected_clients: number;
   bytes_received: number;

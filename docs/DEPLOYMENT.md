@@ -156,6 +156,14 @@ Third-party images (postgres, redis, prometheus, grafana, ollama) are pulled dir
 
 The pre-CD deployment at `/data/docker/persistent/viswall/viswall/` is retired: same compose project name (`name: viswall` in the compose file), so `/opt/viswall` adopts its containers and named volumes (`viswall_postgres_data`, …). Do not run `docker compose up` from the old directory again.
 
+### First admin
+
+Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (optionally `ADMIN_EMAIL`) in `deployments/docker/.env` before the first start. The account is created only while the users table is empty; there is no built-in default.
+
+### Migrations
+
+The container runs `alembic upgrade head` before gunicorn; concurrent runs serialize on advisory lock 738920001. Roll back one revision with `docker compose exec api-gateway python -m alembic downgrade -1`.
+
 ### Rebuilding the setup from scratch (disaster recovery)
 
 1. **Jenkins jobs**: create `viswall-ci`, `viswall-release`, `viswall-deploy`, `viswall-approve` as "Pipeline script from SCM" jobs pointing at `https://github.com/hrohrweck/viswall.git` (branch `**/main`, script paths per `ci/jenkins/README.md`). The `viswall-gwt-token` and `viswall-deploy-ssh` credentials must exist first (credentials store, script console).

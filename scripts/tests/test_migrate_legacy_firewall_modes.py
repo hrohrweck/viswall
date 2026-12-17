@@ -153,3 +153,96 @@ def test_rollback_missing_manifest_returns_4(
 
     assert rc == 4
     assert "not found" in out
+
+
+def test_apply_deploys_once_after_rule_import(
+    run_fw_main, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--apply deploys once to the instance agent after the rules import."""
+    manifest = tmp_path / "firewall_import_manifest.json"
+    calls: list[tuple[str, str]] = []
+    ids = iter(range(1, 10000))
+
+    def fake_http(method: str, url: str, token: str, body: dict | None = None) -> dict:
+        calls.append((method, url))
+        if method == "GET":
+            return []
+        if "/firewall/rules/" in url:
+            return {"id": next(ids)}
+        if "/firewall/apply/" in url:
+            return {"status": "ok"}
+        raise AssertionError(f"unexpected call: {method} {url}")
+
+    monkeypatch.setattr(fw, "_http", fake_http)
+    monkeypatch.setenv("VISWALL_TOKEN", "test-jwt-not-real")
+    rc = run_fw_main((
+        "--apply",
+        "--api-url", "https://example.invalid/api/v1",
+        "--instance-id", "7",
+        "--import-manifest", str(manifest),
+        "--stale4-file", str(tmp_path / "no-stale4"),
+        "--stale6-file", str(tmp_path / "no-stale6"),
+    ))
+    out = capsys.readouterr().out
+
+    deploy_url = "https://example.invalid/api/v1/firewall/apply/7"
+    assert rc == 0
+    assert [c for c in calls if "/firewall/apply/" in c[1]] == [("POST", deploy_url)]
+    assert calls[-1] == ("POST", deploy_url)
+    assert any(m == "POST" and "/firewall/rules/" in u for m, u in calls[:-1])
+    assert "deployed rules to instance 7" in out
+
+
+def test_apply_deploy_failure_exits_5(
+    run_fw_main, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A 502 from the deploy endpoint prints DEPLOY FAILED and exits 5."""
+    manifest = tmp_path / "firewall_import_manifest.json"
+
+    def fake_http(method: str, url: str, token: str, body: dict | None = None) -> dict:
+        if method == "GET":
+            return []
+        if "/firewall/apply/" in url:
+            raise fw.ApiError(502, "Agent error")
+        return {"id": 1}
+
+    monkeypatch.setattr(fw, "_http", fake_http)
+    monkeypatch.setenv("VISWALL_TOKEN", "test-jwt-not-real")
+    with pytest.raises(SystemExit) as exc:
+        run_fw_main((
+            "--apply",
+            "--api-url", "https://example.invalid/api/v1",
+            "--instance-id", "7",
+            "--import-manifest", str(manifest),
+            "--stale4-file", str(tmp_path / "no-stale4"),
+            "--stale6-file", str(tmp_path / "no-stale6"),
+        ))
+    captured = capsys.readouterr()
+
+    assert exc.value.code == 5
+    assert "DEPLOY FAILED" in captured.err
+    assert "502" in captured.err
+
+
+def test_dry_run_records_zero_http_calls(
+    run_fw_main, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--dry-run still never calls the API (no deploy either)."""
+    calls: list[tuple] = []
+
+    def fake_http(*args: object, **kwargs: object) -> dict:
+        calls.append(args)
+        return {}
+
+    monkeypatch.setattr(fw, "_http", fake_http)
+    rc = run_fw_main((
+        "--dry-run",
+        "--import-manifest", str(tmp_path / "firewall_import_manifest.json"),
+        "--stale4-file", str(tmp_path / "no-stale4"),
+        "--stale6-file", str(tmp_path / "no-stale6"),
+    ))
+
+    assert rc == 0
+    assert calls == []

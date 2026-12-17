@@ -48,6 +48,7 @@ import {
 import { DNSServerForm } from '../../components/forms/DNSServerForm'
 import { DNSZoneForm } from '../../components/forms/DNSZoneForm'
 import { DNSRecordForm } from '../../components/forms/DNSRecordForm'
+import { getErrMsg } from '../../lib/utils'
 import type {
   DNSRecord,
   DNSRecordCreate,
@@ -599,9 +600,15 @@ export function DNSServers() {
         <DNSServerForm
           loading={createServerMutation.isPending}
           onSubmit={async (payload) => {
-            await createServerMutation.mutateAsync(payload)
-            toast.success('DNS server created')
-            setCreateServerOpen(false)
+            try {
+              const created = await createServerMutation.mutateAsync(payload)
+              setSelectedServer(created)
+              setSelectedZone(null)
+              toast.success('DNS server created')
+              setCreateServerOpen(false)
+            } catch (e) {
+              toast.error(getErrMsg(e))
+            }
           }}
         />
       </Modal>
@@ -616,9 +623,14 @@ export function DNSServers() {
           zoneTypeOptions={zoneTypeOptions}
           loading={createZoneMutation.isPending}
           onSubmit={async (payload) => {
-            await createZoneMutation.mutateAsync(payload)
-            toast.success('Zone created')
-            setCreateZoneOpen(false)
+            try {
+              const created = await createZoneMutation.mutateAsync(payload)
+              setSelectedZone(created)
+              toast.success('Zone created')
+              setCreateZoneOpen(false)
+            } catch (e) {
+              toast.error(getErrMsg(e))
+            }
           }}
         />
       </Modal>
@@ -634,9 +646,13 @@ export function DNSServers() {
           loading={createRecordMutation.isPending}
           zoneName={selectedZone?.name}
           onSubmit={async (payload) => {
-            await createRecordMutation.mutateAsync(payload as DNSRecordCreate)
-            toast.success('Record created')
-            setCreateRecordOpen(false)
+            try {
+              await createRecordMutation.mutateAsync(payload as DNSRecordCreate)
+              toast.success('Record created')
+              setCreateRecordOpen(false)
+            } catch (e) {
+              toast.error(getErrMsg(e))
+            }
           }}
         />
       </Modal>
@@ -655,9 +671,13 @@ export function DNSServers() {
           zoneName={selectedZone?.name}
           onSubmit={async (payload) => {
             if (!editTarget) return
-            await updateRecordMutation.mutateAsync({ id: editTarget.id, ...payload })
-            toast.success('Record updated')
-            setEditTarget(null)
+            try {
+              await updateRecordMutation.mutateAsync({ id: editTarget.id, ...payload })
+              toast.success('Record updated')
+              setEditTarget(null)
+            } catch (e) {
+              toast.error(getErrMsg(e))
+            }
           }}
         />
       </Modal>
@@ -690,15 +710,19 @@ export function DNSServers() {
             </Button>
             <Button
               loading={bulkUpdateMutation.isPending}
-              onClick={() => {
+              onClick={async () => {
                 const ids = [...selectedIds]
-                void bulkUpdateMutation
-                  .mutateAsync({ record_ids: ids, changes: { ttl: Number(bulkTtl) } })
-                  .then(() => {
-                    toast.success(`Updated ${ids.length} records`)
-                    setSelectedIds(new Set())
-                    setBulkEditOpen(false)
+                try {
+                  await bulkUpdateMutation.mutateAsync({
+                    record_ids: ids,
+                    changes: { ttl: Number(bulkTtl) },
                   })
+                  toast.success(`Updated ${ids.length} records`)
+                  setSelectedIds(new Set())
+                  setBulkEditOpen(false)
+                } catch (e) {
+                  toast.error(getErrMsg(e))
+                }
               }}
             >
               Apply to {selectedIds.size} records
@@ -717,15 +741,16 @@ export function DNSServers() {
         impact="This immediately removes the records and pushes the new zone configuration to the DNS agent."
         confirmLabel={`Delete ${selectedIds.size} Records`}
         loading={bulkDeleteMutation.isPending}
-        onConfirm={() => {
+        onConfirm={async () => {
           const ids = [...selectedIds]
-          void bulkDeleteMutation
-            .mutateAsync(ids)
-            .then(() => {
-              toast.success(`Deleted ${ids.length} records`)
-              setSelectedIds(new Set())
-              setBulkDeleteOpen(false)
-            })
+          try {
+            await bulkDeleteMutation.mutateAsync(ids)
+            toast.success(`Deleted ${ids.length} records`)
+            setSelectedIds(new Set())
+            setBulkDeleteOpen(false)
+          } catch (e) {
+            toast.error(getErrMsg(e))
+          }
         }}
       />
 
@@ -745,17 +770,18 @@ export function DNSServers() {
               : undefined
         }
         loading={actionMutation.isPending}
-        onConfirm={() => {
+        onConfirm={async () => {
           if (!actionTarget) return
-          void actionMutation
-            .mutateAsync({
+          try {
+            await actionMutation.mutateAsync({
               serverId: actionTarget.server.id,
               action: actionTarget.action,
             })
-            .then(() => {
-              toast.success(`Server ${actionTarget.action}ed`)
-              setActionTarget(null)
-            })
+            toast.success(`Server ${actionTarget.action}ed`)
+            setActionTarget(null)
+          } catch (e) {
+            toast.error(getErrMsg(e))
+          }
         }}
       />
 
@@ -767,18 +793,19 @@ export function DNSServers() {
         message={`Delete ${deleteServerTarget?.name}?`}
         impact="This will remove all associated zones and records."
         loading={deleteServerMutation.isPending}
-        onConfirm={() => {
+        onConfirm={async () => {
           if (!deleteServerTarget) return
-          void deleteServerMutation
-            .mutateAsync(deleteServerTarget.id)
-            .then(() => {
-              if (selectedServer?.id === deleteServerTarget.id) {
-                setSelectedServer(null)
-                setSelectedZone(null)
-              }
-              toast.success('DNS server deleted')
-              setDeleteServerTarget(null)
-            })
+          try {
+            await deleteServerMutation.mutateAsync(deleteServerTarget.id)
+            if (selectedServer?.id === deleteServerTarget.id) {
+              setSelectedServer(null)
+              setSelectedZone(null)
+            }
+            toast.success('DNS server deleted')
+            setDeleteServerTarget(null)
+          } catch (e) {
+            toast.error(getErrMsg(e))
+          }
         }}
       />
 
@@ -789,17 +816,18 @@ export function DNSServers() {
         title="Delete DNS Zone"
         message={`Delete zone ${deleteZoneTarget?.name}?`}
         loading={deleteZoneMutation.isPending}
-        onConfirm={() => {
+        onConfirm={async () => {
           if (!deleteZoneTarget) return
-          void deleteZoneMutation
-            .mutateAsync(deleteZoneTarget.id)
-            .then(() => {
-              if (selectedZone?.id === deleteZoneTarget.id) {
-                setSelectedZone(null)
-              }
-              toast.success('Zone deleted')
-              setDeleteZoneTarget(null)
-            })
+          try {
+            await deleteZoneMutation.mutateAsync(deleteZoneTarget.id)
+            if (selectedZone?.id === deleteZoneTarget.id) {
+              setSelectedZone(null)
+            }
+            toast.success('Zone deleted')
+            setDeleteZoneTarget(null)
+          } catch (e) {
+            toast.error(getErrMsg(e))
+          }
         }}
       />
 
@@ -810,14 +838,15 @@ export function DNSServers() {
         title="Delete DNS Record"
         message={`Delete record ${deleteRecordTarget?.name} ${deleteRecordTarget?.record_type}?`}
         loading={deleteRecordMutation.isPending}
-        onConfirm={() => {
+        onConfirm={async () => {
           if (!deleteRecordTarget) return
-          void deleteRecordMutation
-            .mutateAsync(deleteRecordTarget.id)
-            .then(() => {
-              toast.success('Record deleted')
-              setDeleteRecordTarget(null)
-            })
+          try {
+            await deleteRecordMutation.mutateAsync(deleteRecordTarget.id)
+            toast.success('Record deleted')
+            setDeleteRecordTarget(null)
+          } catch (e) {
+            toast.error(getErrMsg(e))
+          }
         }}
       />
     </div>

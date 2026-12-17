@@ -15,6 +15,8 @@ export interface SwitchProps {
   onCheckedChange?: (checked: boolean) => void
   /** Disables the switch. */
   disabled?: boolean
+  /** Native title tooltip — used to explain a disabled switch. */
+  title?: string
   /** Accessible label. */
   'aria-label'?: string
   /** Additional class on the root button. */

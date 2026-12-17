@@ -5,11 +5,33 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
 
+import { toast } from 'sonner'
+
 import { DNSServers } from '../pages/DNS/DNSServers'
 import { useInstanceStore } from '../stores/instance'
 import { useAuthStore } from '../stores/auth'
 import { server } from './msw/node'
 import { dnsServers, dnsZones, dnsRecords } from './msw/fixtures'
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+    loading: vi.fn(),
+    dismiss: vi.fn(),
+    message: vi.fn(),
+    promise: vi.fn(),
+    custom: vi.fn(),
+  },
+  Toaster: () => null,
+}))
+
+beforeEach(() => {
+  vi.mocked(toast.success).mockClear()
+  vi.mocked(toast.error).mockClear()
+})
 
 /* -------------------------------------------------------------------------- */
 /*  ResizeObserver polyfill — IconButton wraps Tooltip → Radix useSize         */
@@ -633,5 +655,117 @@ describe('DNS zone entries — edit, selection and bulk actions', () => {
     expect(screen.queryByText(/selected/)).not.toBeInTheDocument()
     expect(screen.getByText('192.168.1.10')).toBeInTheDocument()
     expect(screen.getByText('system')).toBeInTheDocument()
+  })
+})
+
+/* -------------------------------------------------------------------------- */
+/*  Create flows — auto-selection and error feedback                          */
+/* -------------------------------------------------------------------------- */
+
+describe('DNS create flows', () => {
+  beforeEach(() => {
+    useInstanceStore.setState({ selectedInstanceId: 1 })
+    useAuthStore.setState({
+      token: 'test-token',
+      user: { id: 1, username: 'admin', email: 'admin@example.com', role: 'superadmin' },
+    })
+  })
+
+  function zonesAddButton() {
+    const header = screen.getByRole('heading', { name: 'Zones' }).closest('div') as HTMLElement
+    return within(header).getByRole('button', { name: 'Add' })
+  }
+
+  function entriesAddButton() {
+    const header = screen
+      .getByRole('heading', { name: /Zone Entries/ })
+      .closest('div') as HTMLElement
+    return within(header).getByRole('button', { name: 'Add' })
+  }
+
+  it('selects a newly created server and zone without clicking the cards', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.post('*/dns/servers/:instanceId', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json(
+          {
+            id: 99,
+            instance_id: 1,
+            status: 'stopped',
+            zones_count: 0,
+            port: 53,
+            ...body,
+          },
+          { status: 201 },
+        )
+      }),
+      http.post('*/dns/servers/:serverId/zones', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json(
+          {
+            id: 77,
+            server_id: 99,
+            serial: 2026010501,
+            records_count: 0,
+            ...body,
+          },
+          { status: 201 },
+        )
+      }),
+    )
+
+    renderDNS()
+    await screen.findByText('bind-primary')
+
+    expect(zonesAddButton()).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: /new dns server/i }))
+    let dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: /create server/i }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(zonesAddButton()).toBeEnabled()
+
+    await user.click(zonesAddButton())
+    dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: /create zone/i }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(entriesAddButton()).toBeEnabled()
+    expect(
+      screen.getByRole('heading', { name: /Zone Entries — example\.internal/ }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows the server error message when zone creation fails', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.post('*/dns/servers/:serverId/zones', () =>
+        HttpResponse.json(
+          { detail: 'Zone example.test already exists on this server' },
+          { status: 500 },
+        ),
+      ),
+    )
+
+    renderDNS()
+    await screen.findByText('bind-primary')
+    await user.click(screen.getByText('bind-primary'))
+    await screen.findByText('example.test')
+
+    await user.click(zonesAddButton())
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: /create zone/i }))
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Zone example.test already exists on this server')
+    })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(toast.success).not.toHaveBeenCalledWith('Zone created')
   })
 })

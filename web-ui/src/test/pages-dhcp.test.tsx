@@ -234,3 +234,52 @@ describe('DHCP Management page', () => {
     expect(screen.getByText('192.168.1.102')).toBeInTheDocument()
   })
 })
+
+/* -------------------------------------------------------------------------- */
+/*  Create flows — auto-selection                                             */
+/* -------------------------------------------------------------------------- */
+
+describe('DHCP create flows', () => {
+  beforeEach(() => {
+    useInstanceStore.setState({ selectedInstanceId: 1 })
+  })
+
+  it('selects a newly created subnet so pool actions enable', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.post('*/dhcp/servers/:serverId/subnets', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json(
+          {
+            id: 77,
+            server_id: 1,
+            pools_count: 0,
+            reservations_count: 0,
+            leases_count: 0,
+            ...body,
+          },
+          { status: 201 },
+        )
+      }),
+    )
+
+    renderDHCP()
+    await screen.findByText('kea-main')
+    expect(screen.getByRole('button', { name: 'Pool' })).toBeDisabled()
+
+    await user.click(screen.getByText('kea-main'))
+    await screen.findByText('lan-v4')
+
+    const subnetsHeader = screen
+      .getByRole('heading', { name: 'Subnets' })
+      .closest('div') as HTMLElement
+    await user.click(within(subnetsHeader).getByRole('button', { name: 'Add' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: /create subnet/i }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Pool' })).toBeEnabled()
+  })
+})

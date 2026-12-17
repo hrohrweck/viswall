@@ -1135,3 +1135,96 @@ async def test_vpn_traffic_redis_failure_baseline_mode_zero_deltas(
             )
         ).scalars().one()
     assert snapshot.cpu_percent is not None
+
+
+def _freeze_vpn_start_clock(monkeypatch, instant):
+    """Replace metrics_collector.datetime so utcnow() is a fixed instant."""
+    import metrics_collector
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def utcnow(cls):
+            return instant
+
+    monkeypatch.setattr(metrics_collector, "datetime", _FrozenDateTime)
+
+
+async def test_vpn_traffic_up_records_started_at(monkeypatch, vpn_instance):
+    """First observation with up=true → status running and started_at set
+    to the collector clock instant."""
+    import httpx
+    import metrics_collector
+
+    fixed = datetime(2026, 12, 17, 10, 0, 0)
+    _freeze_vpn_start_clock(monkeypatch, fixed)
+    _vpn_redis_fakes(monkeypatch, prev=None)
+    monkeypatch.setattr(metrics_collector, "_mail_stats", AsyncMock(return_value=None))
+    row = await _seed_vpn_row(vpn_instance.id, status="stopped", started_at=None)
+    fake_client = _FakeNodeStatsClient(_vpn_agent_payload(1000, 500, up=True))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: fake_client)
+
+    async with TestSessionLocal() as db:
+        await metrics_collector.run_metrics_collection_cycle(db)
+
+    row = await _get_vpn_row(row.id)
+    assert row.status == "running"
+    assert row.started_at == fixed
+
+
+async def test_vpn_traffic_down_clears_started_at(monkeypatch, vpn_instance):
+    """An observation with up=false → status stopped and started_at cleared."""
+    import httpx
+    import metrics_collector
+
+    old_start = datetime(2026, 12, 17, 9, 0, 0)
+    fixed = datetime(2026, 12, 17, 10, 0, 0)
+    _freeze_vpn_start_clock(monkeypatch, fixed)
+    _vpn_redis_fakes(monkeypatch, prev=None)
+    monkeypatch.setattr(metrics_collector, "_mail_stats", AsyncMock(return_value=None))
+    row = await _seed_vpn_row(
+        vpn_instance.id, status="running", started_at=old_start
+    )
+    fake_client = _FakeNodeStatsClient(_vpn_agent_payload(1000, 500, up=False))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: fake_client)
+
+    async with TestSessionLocal() as db:
+        await metrics_collector.run_metrics_collection_cycle(db)
+
+    row = await _get_vpn_row(row.id)
+    assert row.status == "stopped"
+    assert row.started_at is None
+
+
+async def test_vpn_traffic_down_then_up_sets_started_at_anew(
+    monkeypatch, vpn_instance
+):
+    """After a down observation clears started_at, a later up=true records
+    the new start instant rather than reviving the old one."""
+    import httpx
+    import metrics_collector
+
+    first_up = datetime(2026, 12, 17, 8, 0, 0)
+    later_up = datetime(2026, 12, 17, 11, 0, 0)
+    _vpn_redis_fakes(monkeypatch, prev=None)
+    monkeypatch.setattr(metrics_collector, "_mail_stats", AsyncMock(return_value=None))
+    row = await _seed_vpn_row(
+        vpn_instance.id, status="running", started_at=first_up
+    )
+    down_client = _FakeNodeStatsClient(_vpn_agent_payload(1000, 500, up=False))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: down_client)
+
+    async with TestSessionLocal() as db:
+        await metrics_collector.run_metrics_collection_cycle(db)
+    row = await _get_vpn_row(row.id)
+    assert row.status == "stopped"
+    assert row.started_at is None
+
+    _freeze_vpn_start_clock(monkeypatch, later_up)
+    up_client = _FakeNodeStatsClient(_vpn_agent_payload(2000, 900, up=True))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: up_client)
+
+    async with TestSessionLocal() as db:
+        await metrics_collector.run_metrics_collection_cycle(db)
+    row = await _get_vpn_row(row.id)
+    assert row.status == "running"
+    assert row.started_at == later_up

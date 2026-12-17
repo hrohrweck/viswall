@@ -4,6 +4,7 @@ import { useInstanceStore } from '../../stores/instance'
 import { useMailDomainDnsRecords, useMailDnsCheck, useRegenerateDkim } from '../../hooks/useApi'
 import { Badge, Button, Card, ConfirmDialog, QueryError, Skeleton, toast } from '../../components/ui'
 import { getErrMsg } from '../../lib/utils'
+import { parseUtc } from '../../lib/date'
 import type { MailDomain, MailDnsCheckResponse, MailDnsRecordSpec } from '../../types'
 
 interface MailDnsSettingsProps {
@@ -109,7 +110,7 @@ export function MailDnsSettings({ domain }: MailDnsSettingsProps) {
           </p>
           {lastCheck && (
             <p className="text-sm text-on-surface-muted">
-              Last checked: {new Date(lastCheck.checked_at).toLocaleString()}
+              Last checked: {parseUtc(lastCheck.checked_at).toLocaleString()}
             </p>
           )}
         </div>

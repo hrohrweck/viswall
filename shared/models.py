@@ -61,8 +61,8 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
 
     id = Column(Integer, primary_key=True)
-    user_id = Column(Integer, ForeignKey("users.id"))
-    instance_id = Column(Integer, ForeignKey("instances.id"))
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    instance_id = Column(Integer, ForeignKey("instances.id", ondelete="SET NULL"))
     action = Column(String(50), nullable=False)  # create, update, delete, login
     resource_type = Column(String(50), nullable=False)  # firewall_rule, user, etc.
     resource_id = Column(String(100))
@@ -262,7 +262,7 @@ class MetricSnapshot(Base):
     )
 
     id = Column(Integer, primary_key=True)
-    instance_id = Column(Integer, ForeignKey("instances.id"))
+    instance_id = Column(Integer, ForeignKey("instances.id", ondelete="CASCADE"))
     timestamp = Column(DateTime, default=datetime.utcnow)
 
     # System metrics (byte counters exceed int32 for realistic volumes)
@@ -371,6 +371,8 @@ class VPNServer(Base):
 
     # Status
     status = Column(String(20), default="stopped")  # running, stopped, error
+    # Set by the metrics collector when a running server is first observed.
+    started_at = Column(DateTime, nullable=True)
     connected_clients = Column(Integer, default=0)
     bytes_received = Column(BigInteger, default=0)
     bytes_sent = Column(BigInteger, default=0)

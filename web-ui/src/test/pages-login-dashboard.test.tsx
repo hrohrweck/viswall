@@ -11,6 +11,7 @@ import {
   validCredentials,
   instances,
   metricsOverview,
+  auditLogs,
 } from './msw/fixtures'
 import { server } from './msw/node'
 import userEvent from '@testing-library/user-event'
@@ -174,6 +175,30 @@ describe('Dashboard page', () => {
     // Status badges rendered — "maintenance" also appears in attention card, use getAllByText
     expect(screen.getAllByText('active').length).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByText('maintenance').length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('reads naive API timestamps in last seen and recent activity as UTC', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-01-05T14:00:00Z'))
+    try {
+      useAuthStore.setState({ token: 'test', user: { id: 1, username: 'admin', email: 'a@b.c', role: 'admin' } })
+      server.use(
+        http.get('/api/v1/instances', () =>
+          HttpResponse.json([{ ...instances[0], last_seen: '2026-01-05T12:00:00' }]),
+        ),
+        http.get('/api/v1/audit', () =>
+          HttpResponse.json([{ ...auditLogs[0], timestamp: '2026-01-05T12:00:00' }]),
+        ),
+      )
+
+      renderDashboard()
+
+      await screen.findByText('edge-berlin-01')
+      await screen.findByText('vpn.server.update')
+      expect(screen.getAllByText('about 2 hours ago')).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows "All systems nominal" when no instances need attention', async () => {

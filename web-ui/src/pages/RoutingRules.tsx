@@ -45,31 +45,47 @@ export function RoutingRules() {
   const [showApplyConfirm, setShowApplyConfirm] = useState(false)
 
   const handleCreate = async (data: RoutingRuleCreate | RoutingRuleUpdate) => {
-    await createMutation.mutateAsync(data as RoutingRuleCreate)
-    setShowCreate(false)
-    toast.success('Routing rule created')
+    try {
+      await createMutation.mutateAsync(data as RoutingRuleCreate)
+      setShowCreate(false)
+      toast.success('Routing rule created')
+    } catch (e) {
+      toast.error(getErrMsg(e))
+    }
   }
 
   const handleUpdate = async (data: RoutingRuleUpdate) => {
     if (editTarget) {
-      await updateMutation.mutateAsync({ id: editTarget.id, ...data })
-      setEditTarget(null)
-      toast.success('Routing rule updated')
+      try {
+        await updateMutation.mutateAsync({ id: editTarget.id, ...data })
+        setEditTarget(null)
+        toast.success('Routing rule updated')
+      } catch (e) {
+        toast.error(getErrMsg(e))
+      }
     }
   }
 
   const handleDelete = async () => {
     if (deleteTarget) {
-      await deleteMutation.mutateAsync(deleteTarget.id)
-      setDeleteTarget(null)
-      toast.success('Routing rule deleted')
+      try {
+        await deleteMutation.mutateAsync(deleteTarget.id)
+        setDeleteTarget(null)
+        toast.success('Routing rule deleted')
+      } catch (e) {
+        toast.error(getErrMsg(e))
+      }
     }
   }
 
   const handleApply = async () => {
-    await applyMutation.mutateAsync()
-    setShowApplyConfirm(false)
-    toast.success('Routing policy applied')
+    try {
+      await applyMutation.mutateAsync()
+      setShowApplyConfirm(false)
+      toast.success('Routing policy applied')
+    } catch (e) {
+      toast.error(getErrMsg(e))
+    }
   }
 
   /* ── No instance selected ── */

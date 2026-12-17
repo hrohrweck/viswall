@@ -32,6 +32,7 @@ import {
 import { Card, CardTitle, PageHeader, Skeleton, QueryError } from '../components/ui'
 import { cn } from '../lib/utils'
 import { CHART, chartTheme } from '../lib/chartColors'
+import { parseUtc } from '../lib/date'
 import type { MetricSnapshot } from '../types'
 
 /* ------------------------------------------------------------------ */
@@ -52,16 +53,8 @@ function formatPercent(value?: number): string {
   return value.toFixed(1) + '%'
 }
 
-/**
- * Backend timestamps are naive UTC (no offset suffix). Tag them as UTC so
- * labels show the user's local wall-clock time instead of a TZ-shifted one.
- */
-function parseTimestamp(value: string): Date {
-  return /[zZ]$|[+-]\d{2}:?\d{2}$/.test(value) ? new Date(value) : new Date(`${value}Z`)
-}
-
 function formatTimeLabel(value: string, withDays: boolean): string {
-  return parseTimestamp(value).toLocaleString(
+  return parseUtc(value).toLocaleString(
     [],
     withDays
       ? { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }

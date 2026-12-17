@@ -15,6 +15,7 @@ interface UserCreateFormProps {
   onCancel: () => void
   loading: boolean
   isEdit?: boolean
+  lockActive?: boolean
 }
 
 const makeSchema = (isEdit: boolean) =>
@@ -47,7 +48,7 @@ const makeSchema = (isEdit: boolean) =>
 
 type FormValues = z.infer<ReturnType<typeof makeSchema>>
 
-export function UserCreateForm({ initial, instances, onSubmit, onCancel, loading, isEdit }: UserCreateFormProps) {
+export function UserCreateForm({ initial, instances, onSubmit, onCancel, loading, isEdit, lockActive }: UserCreateFormProps) {
   const [submitError, setSubmitError] = useState('')
   const {
     register,
@@ -173,11 +174,18 @@ export function UserCreateForm({ initial, instances, onSubmit, onCancel, loading
       </div>
 
       {isEdit && (
-        <div className="flex items-center gap-2">
-          <Checkbox id="isActive" {...register('is_active')} />
-          <label htmlFor="isActive" className="text-sm text-on-surface">
-            Active
-          </label>
+        <div>
+          <div className="flex items-center gap-2">
+            <Checkbox id="isActive" disabled={lockActive} {...register('is_active')} />
+            <label htmlFor="isActive" className="text-sm text-on-surface">
+              Active
+            </label>
+          </div>
+          {lockActive && (
+            <p className="mt-1 text-xs text-on-surface-muted">
+              You cannot deactivate your own account
+            </p>
+          )}
         </div>
       )}
 

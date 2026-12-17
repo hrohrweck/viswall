@@ -555,6 +555,15 @@ async def create_client(
 
     db.add(client)
     await db.commit()
+    await log_audit(
+        db=db,
+        user_id=user_id,
+        action="create",
+        resource_type="vpn_client",
+        resource_id=str(client.id),
+        instance_id=server.instance_id,
+        new_value={"name": client.name},
+    )
     await db.refresh(client)
 
     # Admin-only shape: the create response is the ONE place the generated
@@ -610,6 +619,15 @@ async def bulk_create_clients(
     # Refresh all clients to get IDs
     for client in clients:
         await db.refresh(client)
+        await log_audit(
+            db=db,
+            user_id=user_id,
+            action="create",
+            resource_type="vpn_client",
+            resource_id=str(client.id),
+            instance_id=server.instance_id,
+            new_value={"name": client.name},
+        )
 
     return VPNBulkGenerateResponse(
         generated=len(clients),
@@ -658,11 +676,38 @@ async def update_client(
             detail="VPN client not found"
         )
 
+    server_result = await db.execute(
+        select(VPNServer).where(VPNServer.id == client.server_id)
+    )
+    server = server_result.scalar_one_or_none()
+
+    def _snapshot(c):
+        return {
+            "name": c.name,
+            "description": c.description,
+            "enabled": c.enabled,
+            "assigned_ip": c.assigned_ip,
+            "allowed_ips": list(c.allowed_ips) if c.allowed_ips is not None else None,
+        }
+
+    old_audit = _snapshot(client)
+
     update_data = data.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(client, field, value)
 
+    new_audit = _snapshot(client)
     await db.commit()
+    await log_audit(
+        db=db,
+        user_id=user_id,
+        action="update",
+        resource_type="vpn_client",
+        resource_id=str(client.id),
+        instance_id=server.instance_id if server else None,
+        old_value=old_audit,
+        new_value=new_audit,
+    )
     await db.refresh(client)
 
     return VPNClientResponse.model_validate(client)
@@ -686,8 +731,24 @@ async def delete_client(
             detail="VPN client not found"
         )
 
+    result = await db.execute(
+        select(VPNServer).where(VPNServer.id == client.server_id)
+    )
+    server = result.scalar_one_or_none()
+
     await db.delete(client)
-    await db.commit()
+    # Audit row written in the same transaction as the delete: log_audit
+    # commits, so the delete and the audit entry persist together or not
+    # at all.
+    await log_audit(
+        db=db,
+        user_id=user_id,
+        action="delete",
+        resource_type="vpn_client",
+        resource_id=str(client.id),
+        instance_id=server.instance_id,
+        old_value={"name": client.name},
+    )
 
 
 @router.get("/clients/{client_id}/config")
@@ -800,6 +861,15 @@ async def regenerate_client_credentials(
     client.config_file = base64.b64encode(config_data.encode()).decode()
 
     await db.commit()
+    await log_audit(
+        db=db,
+        user_id=user_id,
+        action="update",
+        resource_type="vpn_client",
+        resource_id=str(client.id),
+        instance_id=server.instance_id,
+        new_value={"action": "regenerate_credentials"},
+    )
     await db.refresh(client)
 
     return {

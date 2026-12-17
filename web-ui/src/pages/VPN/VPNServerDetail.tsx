@@ -41,10 +41,11 @@ import { TabsContent } from '../../components/ui/Tabs'
 import type { VPNClient } from '../../types'
 import { formatBytes } from '../../utils/format'
 import { getErrMsg } from '../../lib/utils'
+import { parseUtc } from '../../lib/date'
 
 function relativeTime(iso: string | null): string {
   if (!iso) return 'Never'
-  const diff = Date.now() - new Date(iso).getTime()
+  const diff = Date.now() - parseUtc(iso).getTime()
   const mins = Math.floor(diff / 60_000)
   if (mins < 1) return 'Just now'
   if (mins < 60) return `${mins}m ago`
@@ -55,7 +56,7 @@ function relativeTime(iso: string | null): string {
 }
 
 function uptimeSince(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime()
+  const diff = Date.now() - parseUtc(iso).getTime()
   const hrs = Math.floor(diff / 3_600_000)
   if (hrs < 24) return `${hrs}h`
   const days = Math.floor(hrs / 24)
@@ -386,7 +387,7 @@ export function VPNServerDetail() {
               <div>
                 <p className="text-sm text-on-surface-muted">Uptime</p>
                 <p className="text-2xl font-semibold text-on-surface">
-                  {uptimeSince(server.created_at)}
+                  {server.status === 'running' && server.started_at ? uptimeSince(server.started_at) : '—'}
                 </p>
               </div>
             </div>

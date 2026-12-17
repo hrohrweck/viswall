@@ -20,6 +20,8 @@ import {
 import type { Instance, InstanceCreate } from '../types'
 import { formatDistanceToNow } from 'date-fns'
 import { InstanceCreateForm } from '../components/forms/InstanceCreateForm'
+import { getErrMsg } from '../lib/utils'
+import { parseUtc } from '../lib/date'
 
 export function Instances() {
   const { data: instances, isLoading, isError, refetch } = useInstances()
@@ -30,17 +32,24 @@ export function Instances() {
   const [deleteTarget, setDeleteTarget] = useState<Instance | null>(null)
 
   const handleCreate = async (data: InstanceCreate) => {
-    const instance = await createMutation.mutateAsync(data)
-    setShowCreate(false)
-    navigate(`/instances/${instance.id}`)
+    try {
+      const instance = await createMutation.mutateAsync(data)
+      setShowCreate(false)
+      navigate(`/instances/${instance.id}`)
+    } catch (e) {
+      toast.error(getErrMsg(e))
+    }
   }
 
   const handleDelete = async () => {
-    if (deleteTarget) {
+    if (!deleteTarget) return
+    try {
       await deleteMutation.mutateAsync(deleteTarget.id)
       toast.success('Instance deleted')
-      setDeleteTarget(null)
+    } catch (e) {
+      toast.error(getErrMsg(e))
     }
+    setDeleteTarget(null)
   }
 
   const columns = [
@@ -80,7 +89,7 @@ export function Instances() {
       render: (item: Instance) => (
         <span className="text-sm text-on-surface-muted">
           {item.last_seen
-            ? formatDistanceToNow(new Date(item.last_seen), { addSuffix: true })
+            ? formatDistanceToNow(parseUtc(item.last_seen), { addSuffix: true })
             : 'Never'}
         </span>
       ),
@@ -113,7 +122,11 @@ export function Instances() {
         onRowClick={(item) => navigate(`/instances/${item.id}`)}
         rowActions={(item) => (
           <DropdownMenu>
-            <DropdownMenuTrigger label="Instance actions" />
+            <DropdownMenuTrigger
+              label="Instance actions"
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+            />
             <DropdownMenuContent>
               <DropdownMenuItem onClick={() => navigate(`/instances/${item.id}`)}>
                 <Eye className="mr-2 h-4 w-4" />

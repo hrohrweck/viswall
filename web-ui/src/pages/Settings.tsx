@@ -128,8 +128,12 @@ export function Settings() {
 
   const handleSaveLDAP = async () => {
     if (!ldapForm) return
-    await updateLDAP.mutateAsync(ldapForm)
-    toast.success('Settings saved')
+    try {
+      await updateLDAP.mutateAsync(ldapForm)
+      toast.success('Settings saved')
+    } catch (e) {
+      toast.error(getErrMsg(e))
+    }
   }
 
   const handleTestLDAP = async () => {
@@ -147,9 +151,13 @@ export function Settings() {
   }
 
   const handleDeleteLDAP = async () => {
-    await deleteLDAP.mutateAsync()
-    setConfirmOpen(false)
-    toast.success('LDAP configuration removed')
+    try {
+      await deleteLDAP.mutateAsync()
+      setConfirmOpen(false)
+      toast.success('LDAP configuration removed')
+    } catch (e) {
+      toast.error(getErrMsg(e))
+    }
   }
 
   /* -- Loading state ------------------------------------------------------- */
