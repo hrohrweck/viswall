@@ -38,7 +38,7 @@ import { FirewallRuleForm } from '../components/forms/FirewallRuleForm'
 import { toast } from '../components/ui/Toaster'
 import { getErrMsg } from '../lib/utils'
 import { parseUtc } from '../lib/date'
-import type { FirewallRule, FirewallRuleCreate, FirewallRuleUpdate } from '../types'
+import type { FirewallRule, FirewallRuleCreate, FirewallRuleUpdate, Instance } from '../types'
 import { FirewallAction } from '../types'
 import * as Dialog from '@radix-ui/react-dialog'
 import { cn } from '../lib/utils'
@@ -57,6 +57,14 @@ function rawPreroutingGuardLabel(name: string): string | null {
   if (name.startsWith('anti-spoof ')) return 'raw PREROUTING guard (anti-spoof)'
   if (name.startsWith('loopback-guard ')) return 'raw PREROUTING guard (loopback)'
   return null
+}
+
+function hasFirewallEndpoint(instance: Instance | undefined): boolean {
+  if (!instance?.capabilities?.includes('firewall')) return false
+  const config = instance.config as Record<string, unknown> | undefined
+  const endpoints = config?.agent_endpoints as Record<string, unknown> | undefined
+  const endpoint = endpoints?.firewall
+  return typeof endpoint === 'string' && endpoint.trim().length > 0
 }
 
 /* ------------------------------------------------------------------ */
@@ -89,6 +97,20 @@ export function FirewallRules() {
 
   // Reachable = agent payload shape (timestamp/nftables); unreachable = gateway zeroed fallback.
   const agentReachable = !isFirewallAgentUnreachable(stats)
+  const firewallAgentConfigured = hasFirewallEndpoint(instance)
+  const agentStatus = statsError
+    ? 'error'
+    : agentReachable
+      ? 'online'
+      : firewallAgentConfigured
+        ? 'unreachable'
+        : 'not-configured'
+  const agentHint =
+    statsError || agentReachable
+      ? null
+      : firewallAgentConfigured
+        ? 'Check the firewall agent logs or try Deploy.'
+        : 'No firewall agent endpoint configured for this instance'
 
   // Save failures propagate to FirewallRuleForm, whose inline banner is the
   // single error surface — no toast, and the dialog stays open because the
@@ -333,7 +355,10 @@ export function FirewallRules() {
             {statsLoading ? (
               <Skeleton className="h-6 w-24" />
             ) : (
-              <StatusBadge status={statsError ? 'error' : agentReachable ? 'online' : 'offline'} />
+              <StatusBadge status={agentStatus} />
+            )}
+            {!statsLoading && agentHint && (
+              <span className="text-xs text-on-surface-muted">{agentHint}</span>
             )}
           </div>
           {typeof stats?.connections === 'object' && (

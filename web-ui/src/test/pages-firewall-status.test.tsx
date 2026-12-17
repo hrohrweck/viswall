@@ -8,6 +8,7 @@ import { server } from './msw/node'
 import { useInstanceStore } from '../stores/instance'
 import { parseUtc } from '../lib/date'
 import { FirewallRules } from '../pages/FirewallRules'
+import { instances } from './msw/fixtures'
 
 /**
  * FirewallRules agent-status card + rollback control — Task 29.
@@ -67,15 +68,69 @@ describe('FirewallRules agent status card', () => {
     expect(screen.getByText('262144')).toBeInTheDocument()
   })
 
-  it('renders offline badge for the gateway zeroed fallback shape', async () => {
+  it('renders Unreachable badge for the gateway zeroed fallback when a firewall endpoint is configured', async () => {
     server.use(
+      http.get('/api/v1/instances', () =>
+        HttpResponse.json([
+          {
+            ...instances[0],
+            config: { agent_endpoints: { firewall: 'http://firewall-agent:8000' } },
+          },
+        ]),
+      ),
       http.get('/api/v1/firewall/stats/:instanceId', () => HttpResponse.json(offlineStats)),
     )
 
     const Wrapper = createWrapper()
     render(<FirewallRules />, { wrapper: Wrapper })
 
-    await screen.findByText('offline')
+    expect(await screen.findByText('Unreachable')).toBeInTheDocument()
+    expect(screen.queryByText('online')).not.toBeInTheDocument()
+    expect(screen.queryByText('error')).not.toBeInTheDocument()
+    expect(screen.getByText('Check the firewall agent logs or try Deploy.')).toBeInTheDocument()
+  })
+
+  it('renders Not configured when the instance lacks the firewall capability', async () => {
+    server.use(
+      http.get('/api/v1/instances', () =>
+        HttpResponse.json([
+          {
+            ...instances[0],
+            capabilities: ['mail'],
+            config: {},
+          },
+        ]),
+      ),
+      http.get('/api/v1/firewall/stats/:instanceId', () => HttpResponse.json(offlineStats)),
+    )
+
+    const Wrapper = createWrapper()
+    render(<FirewallRules />, { wrapper: Wrapper })
+
+    expect(await screen.findByText('Not configured')).toBeInTheDocument()
+    expect(
+      screen.getByText('No firewall agent endpoint configured for this instance'),
+    ).toBeInTheDocument()
+  })
+
+  it('renders Not configured when the instance has no firewall agent endpoint', async () => {
+    server.use(
+      http.get('/api/v1/instances', () =>
+        HttpResponse.json([
+          {
+            ...instances[0],
+            capabilities: ['firewall'],
+            config: {},
+          },
+        ]),
+      ),
+      http.get('/api/v1/firewall/stats/:instanceId', () => HttpResponse.json(offlineStats)),
+    )
+
+    const Wrapper = createWrapper()
+    render(<FirewallRules />, { wrapper: Wrapper })
+
+    expect(await screen.findByText('Not configured')).toBeInTheDocument()
   })
 
   it('renders error badge when the stats request fails', async () => {
