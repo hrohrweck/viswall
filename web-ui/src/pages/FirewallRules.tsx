@@ -53,6 +53,12 @@ const actionBadge: Record<string, 'success' | 'danger' | 'warning'> = {
   reject: 'warning',
 }
 
+function rawPreroutingGuardLabel(name: string): string | null {
+  if (name.startsWith('anti-spoof ')) return 'raw PREROUTING guard (anti-spoof)'
+  if (name.startsWith('loopback-guard ')) return 'raw PREROUTING guard (loopback)'
+  return null
+}
+
 /* ------------------------------------------------------------------ */
 /*  FirewallRules                                                       */
 /* ------------------------------------------------------------------ */
@@ -215,12 +221,20 @@ export function FirewallRules() {
     {
       key: 'name',
       header: 'Rule',
-      render: (rule: FirewallRule) => (
-        <div>
-          <p className="font-medium text-on-surface">{rule.name}</p>
-          {rule.description && <p className="text-xs text-on-surface-muted">{rule.description}</p>}
-        </div>
-      ),
+      render: (rule: FirewallRule) => {
+        const guardLabel = rawPreroutingGuardLabel(rule.name)
+        return (
+          <div>
+            <p className="font-medium text-on-surface">{rule.name}</p>
+            {rule.description && <p className="text-xs text-on-surface-muted">{rule.description}</p>}
+            {guardLabel && (
+              <Badge variant="neutral" className="mt-1">
+                {guardLabel}
+              </Badge>
+            )}
+          </div>
+        )
+      },
     },
     {
       key: 'source',

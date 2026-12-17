@@ -229,6 +229,32 @@ describe('FirewallRules', () => {
     ).toBeInTheDocument()
   })
 
+  it('labels raw-PREROUTING guard rows with a presentation badge', async () => {
+    server.use(
+      http.get('/api/v1/firewall/rules/:instanceId', () =>
+        HttpResponse.json([
+          firewallRules[0],
+          { ...firewallRules[0], id: 101, name: 'anti-spoof 10.0.0.0/8', description: null },
+          { ...firewallRules[0], id: 102, name: 'loopback-guard lo', description: null },
+        ]),
+      ),
+    )
+
+    const Wrapper = createWrapper()
+    render(<FirewallRules />, { wrapper: Wrapper })
+
+    const antiSpoofRow = (await screen.findByText('anti-spoof 10.0.0.0/8')).closest(
+      'tr',
+    ) as HTMLTableRowElement
+    expect(within(antiSpoofRow).getByText('raw PREROUTING guard (anti-spoof)')).toBeInTheDocument()
+
+    const loopbackRow = screen.getByText('loopback-guard lo').closest('tr') as HTMLTableRowElement
+    expect(within(loopbackRow).getByText('raw PREROUTING guard (loopback)')).toBeInTheDocument()
+
+    const normalRow = screen.getByText('Allow HTTPS inbound').closest('tr') as HTMLTableRowElement
+    expect(within(normalRow).queryByText(/raw PREROUTING guard/)).not.toBeInTheDocument()
+  })
+
   it('long Service values render in full inside the fixed-width wrapping cell', async () => {
     const longPorts =
       '80,443,8000-8100,9000,9001,9002,9003,9004,9005,9006,9007,9008,9009,9010,9011,9012,9013'
