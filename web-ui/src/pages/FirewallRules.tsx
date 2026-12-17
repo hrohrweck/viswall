@@ -245,11 +245,11 @@ export function FirewallRules() {
     {
       key: 'service',
       header: 'Service',
-      className: 'font-mono',
+      className: 'font-mono w-40',
       render: (rule: FirewallRule) => (
-        <span className="text-sm text-on-surface-muted">
+        <div className="max-w-[8rem] [overflow-wrap:anywhere] text-sm text-on-surface-muted">
           {rule.service_protocol.toUpperCase()}{rule.service_ports ? `:${rule.service_ports}` : ''}
-        </span>
+        </div>
       ),
     },
     {

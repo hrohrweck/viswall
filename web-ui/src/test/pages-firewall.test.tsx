@@ -228,6 +228,35 @@ describe('FirewallRules', () => {
       screen.getByText(/Select an instance from the top bar to manage its firewall/i),
     ).toBeInTheDocument()
   })
+
+  it('long Service values render in full inside the fixed-width wrapping cell', async () => {
+    const longPorts =
+      '80,443,8000-8100,9000,9001,9002,9003,9004,9005,9006,9007,9008,9009,9010,9011,9012,9013'
+    server.use(
+      http.get('/api/v1/firewall/rules/:instanceId', () =>
+        HttpResponse.json([
+          {
+            ...firewallRules[0],
+            id: 41,
+            name: 'Wide service rule',
+            service_protocol: 'tcp',
+            service_ports: longPorts,
+          },
+        ]),
+      ),
+    )
+
+    const Wrapper = createWrapper()
+    render(<FirewallRules />, { wrapper: Wrapper })
+
+    const serviceText = await screen.findByText(`TCP:${longPorts}`)
+    const cell = serviceText.closest('td') as HTMLTableCellElement
+    expect(cell).toBeTruthy()
+    expect(cell.className).toContain('w-40')
+    expect(serviceText.className).toContain('max-w-[8rem]')
+    expect(serviceText.className).toContain('[overflow-wrap:anywhere]')
+    expect(serviceText.textContent).toBe(`TCP:${longPorts}`)
+  })
 })
 
 /* ------------------------------------------------------------------ */
