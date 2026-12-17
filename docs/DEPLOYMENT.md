@@ -99,6 +99,24 @@ They are therefore NOT covered by the usual container-network isolation:
   deployed and imported into without changing any live traffic. The 2026-10-24
   cutover set the host `.env` to `0` (executed); the repo default stays `1`, so
   every later deploy must keep the host override.
+- **Boot snapshot (`/etc/nftables.conf`)**: firewall-service bind-mounts the
+  host `/etc/nftables.conf` read-write. A successful firewall Deploy
+  (`POST /firewall/apply/{instance_id}`) writes the rendered `table inet
+  viswall` ruleset to that path in place (the agent truncates/writes the
+  existing file; it does not rename over it), so the host boot file is
+  refreshed on every successful apply. At boot `viswall-firewall-persist.service`
+  runs `nft -c -f` then `nft -f` on that file before `network-pre.target`. The
+  host file **must exist before firewall-service starts**: docker creates a
+  directory at the target of a missing single-file bind mount and the agent's
+  write would fail, so the agent cannot create it. It has existed on the
+  production host since the 2026-10-24 cutover; on a fresh host create it
+  once before the first start, e.g. `nft list ruleset > /etc/nftables.conf`
+  (or `install -m 0644 /dev/null /etc/nftables.conf`), and the first
+  successful Deploy replaces its contents with the table-scoped ruleset. If
+  the post-write `nft -f` load fails, the agent copies
+  `$STATE_DIR/nftables.conf.last-good` back to the host file and re-applies
+  it. Rollback semantics are unchanged (last-good container copy + `ExecStop`
+  deletes only `table inet viswall`).
 - **State dirs**: `${FW_STATE_DIR:-/var/lib/viswall-firewall}` and
   `${VPN_STATE_DIR:-/var/lib/viswall-vpn}` bind-mount the agent state
   (snapshots, takeover marker) so it survives image upgrades. The firewall
