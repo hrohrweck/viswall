@@ -51,3 +51,6 @@ fdd8d6783f00f3b8d1b3ef6f2b17b474f5655a3d:services/dns-service/tests/test_api_aut
 c0c206e63606560d06a97e7674ec5070ae95db52:services/api-gateway/bootstrap.py:password-assignment:54
 c0c206e63606560d06a97e7674ec5070ae95db52:services/api-gateway/bootstrap.py:password-assignment:57
 c0c206e63606560d06a97e7674ec5070ae95db52:services/api-gateway/bootstrap.py:password-assignment:67
+38daccdc42000dccbf0d58f44595ad8f5851c7ba:services/api-gateway/bootstrap.py:password-assignment:54
+38daccdc42000dccbf0d58f44595ad8f5851c7ba:services/api-gateway/bootstrap.py:password-assignment:57
+38daccdc42000dccbf0d58f44595ad8f5851c7ba:services/api-gateway/bootstrap.py:password-assignment:67
