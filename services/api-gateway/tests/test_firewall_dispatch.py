@@ -43,7 +43,7 @@ from shared.models import (
 )
 from shared.security import get_password_hash
 from shared.models import VPNServer
-from utils.agent_client import AgentClientError, AgentConnectionError
+from utils.agent_client import AgentClientError, AgentConnectionError, get_instance_endpoint
 
 pytestmark = pytest.mark.asyncio
 
@@ -1093,4 +1093,120 @@ class TestBuildInstanceVpnPayloadAfterSelectorRefactor:
             "peer_public_key": "pubkey-placeholder",
             "allowed_ips": "10.80.0.0/16",
             "persistent_keepalive": 25,
+        }
+
+
+class TestFirewallDispatchServiceEndpoint:
+    """Firewall agent dispatches must resolve agent_endpoints.firewall.
+
+    Omitting ``service`` makes agent_client fall back to the instance's
+    api_endpoint, so /stats always missed the firewall agent and the UI
+    rendered a permanent Offline badge.
+    """
+
+    async def test_stats_resolves_firewall_service_endpoint(
+        self, client: AsyncClient, admin_user, instance, monkeypatch
+    ):
+        captured: dict = {}
+        payload = {
+            "nftables": {"tables": 2, "chains": 5, "rules": 12},
+            "connections": {"tracked": 1, "max": 2},
+            "timestamp": "2026-12-17T05:00:00Z",
+            "connections_count": 1,
+            "packets_accepted": 10,
+            "packets_dropped": 0,
+            "blacklist_size": 0,
+            "top_blocked_ips": [],
+        }
+
+        async def _fake_agent_request(
+            db, instance_id, method, path, json_data=None, **kwargs
+        ):
+            captured.update(
+                instance_id=instance_id,
+                method=method,
+                path=path,
+                service=kwargs.get("service"),
+                json=json_data,
+            )
+            return payload
+
+        monkeypatch.setattr(firewall_router, "agent_request", _fake_agent_request)
+
+        token = await _login(client)
+        response = await client.get(
+            f"/api/v1/firewall/stats/{instance.id}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        assert response.status_code == 200
+        assert response.json() == payload
+        assert captured["path"] == "/stats"
+        assert captured["service"] == "firewall"
+
+        async with TestSessionLocal() as session:
+            endpoint = await get_instance_endpoint(
+                session, instance.id, service=captured["service"]
+            )
+        assert endpoint == "http://firewall-agent:8081"
+        assert endpoint != instance.api_endpoint
+
+    async def test_block_passes_firewall_service(
+        self, client: AsyncClient, admin_user, instance, monkeypatch
+    ):
+        captured: dict = {}
+
+        async def _fake_agent_request(
+            db, instance_id, method, path, json_data=None, **kwargs
+        ):
+            captured.update(
+                instance_id=instance_id,
+                method=method,
+                path=path,
+                service=kwargs.get("service"),
+                json=json_data,
+            )
+            return {"status": "ok"}
+
+        monkeypatch.setattr(firewall_router, "agent_request", _fake_agent_request)
+
+        token = await _login(client)
+        response = await client.post(
+            f"/api/v1/firewall/block/{instance.id}",
+            params={"ip": "192.0.2.10", "reason": "manual", "duration": "1h"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "status": "success",
+            "action": "block",
+            "ip": "192.0.2.10",
+            "duration": "1h",
+        }
+        assert captured["path"] == "/block"
+        assert captured["service"] == "firewall"
+
+    async def test_stats_unreachable_still_returns_zeroed_fallback(
+        self, client: AsyncClient, admin_user, instance, monkeypatch
+    ):
+        async def _unreachable(db, instance_id, method, path, json_data=None, **kwargs):
+            raise AgentConnectionError("agent down")
+
+        monkeypatch.setattr(firewall_router, "agent_request", _unreachable)
+
+        token = await _login(client)
+        response = await client.get(
+            f"/api/v1/firewall/stats/{instance.id}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "instance_id": instance.id,
+            "connections": 0,
+            "packets_accepted": 0,
+            "packets_dropped": 0,
+            "blacklist_size": 0,
+            "top_blocked_ips": [],
         }
