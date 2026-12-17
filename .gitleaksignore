@@ -48,3 +48,6 @@ fdd8d6783f00f3b8d1b3ef6f2b17b474f5655a3d:services/dns-service/tests/test_api_aut
 2b56a32807d3936c6e569e0f5dca437c2ee29abf:services/firewall-service/viswall_firewall_agent/api.py:password-assignment:135
 5eb7e4ff27b885cad5b677a5e729b8e6807317ab:sdk/cli/viswall_cli/commands/vpn.py:password-assignment:188
 5eb7e4ff27b885cad5b677a5e729b8e6807317ab:sdk/cli/viswall_cli/commands/vpn.py:password-assignment:212
+c0c206e63606560d06a97e7674ec5070ae95db52:services/api-gateway/bootstrap.py:password-assignment:54
+c0c206e63606560d06a97e7674ec5070ae95db52:services/api-gateway/bootstrap.py:password-assignment:57
+c0c206e63606560d06a97e7674ec5070ae95db52:services/api-gateway/bootstrap.py:password-assignment:67
