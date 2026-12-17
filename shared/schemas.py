@@ -116,6 +116,9 @@ def validate_nat_to_addr(value: Optional[str]) -> Optional[str]:
     """
     if value is None:
         return None
+    # A blank target means "not set" (the UI sends "" for an unused target).
+    if value.strip() == "":
+        return None
     if any(ch in value for ch in ("\n", "\r", "=")):
         raise ValueError("NAT target contains characters that cannot appear in a ruleset value")
     if value.startswith("["):
@@ -232,6 +235,13 @@ class UserUpdate(BaseModel):
     is_active: Optional[bool] = None
     instances: Optional[List[int]] = None
     preferences: Optional[Dict[str, Any]] = None
+
+    @field_validator("email", "role", "is_active", "instances", "preferences")
+    @classmethod
+    def reject_explicit_null(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("Field may not be null")
+        return value
 
 
 class UserResponse(UserBase):
@@ -594,6 +604,18 @@ class MailUserBase(BaseModel):
 class MailUserCreate(MailUserBase):
     password: Optional[str] = None
     forward_to: List[str] = Field(default_factory=list)
+
+    # Mirror of the MailboxForm rule: reject browser-autofilled full
+    # addresses (e.g. "alice@test.example") at the API boundary.
+    @field_validator("username")
+    @classmethod
+    def _v_username_local_part(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._+-]{0,62}[A-Za-z0-9])?", value):
+            raise ValueError(
+                "Mailbox username must be the local part only: letters, digits, '.', '_', '+', '-'; "
+                "it must start and end with a letter or digit"
+            )
+        return value
 
 
 class MailUserUpdate(BaseModel):
@@ -1299,6 +1321,7 @@ class VPNServerResponse(VPNServerBase):
     id: int
     instance_id: int
     status: VPNStatus
+    started_at: Optional[datetime] = None
     config: Dict[str, Any]
     connected_clients: int
     bytes_received: int

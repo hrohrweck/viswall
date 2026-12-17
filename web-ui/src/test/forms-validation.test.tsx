@@ -6,6 +6,8 @@ import { InstanceCreateForm } from '../components/forms/InstanceCreateForm'
 import { UserCreateForm } from '../components/forms/UserCreateForm'
 import { RoutingRuleForm } from '../components/forms/RoutingRuleForm'
 import { DHCPServerForm } from '../components/forms/DHCPServerForm'
+import { DHCPSubnetForm } from '../components/forms/DHCPSubnetForm'
+import { DNSServerForm } from '../components/forms/DNSServerForm'
 import { DHCPReservationForm } from '../components/forms/DHCPReservationForm'
 import { DNSRecordForm } from '../components/forms/DNSRecordForm'
 import { DNSZoneForm } from '../components/forms/DNSZoneForm'
@@ -228,6 +230,51 @@ describe('Forms — react-hook-form + zod validation', () => {
       hostname: 'edge-berlin-02',
       capabilities: [],
     })
+  })
+
+  /* ── 12. Display-label names on DHCP subnet and DNS server forms ──────── */
+  it('DHCPSubnetForm accepts the display name "LAN v4"', async () => {
+    const user = userEvent.setup()
+    const spy = vi.fn()
+    render(<DHCPSubnetForm loading={false} onSubmit={spy} />)
+
+    await user.clear(screen.getByRole('textbox', { name: 'Name' }))
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'LAN v4')
+    await user.click(screen.getByRole('button', { name: 'Create Subnet' }))
+
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+    expect(spy.mock.calls[0][0]).toMatchObject({ name: 'LAN v4' })
+  })
+
+  it('DNSServerForm accepts the display name "Internal DNS"', async () => {
+    const user = userEvent.setup()
+    const spy = vi.fn().mockResolvedValue(undefined)
+    render(<DNSServerForm loading={false} onSubmit={spy} />)
+
+    await user.clear(screen.getByRole('textbox', { name: 'Name' }))
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Internal DNS')
+    await user.click(screen.getByRole('button', { name: 'Create Server' }))
+
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+    expect(spy.mock.calls[0][0]).toMatchObject({ name: 'Internal DNS' })
+  })
+
+  /* ── 13. Kea server name stays strict ─────────────────────────────────── */
+  it('DHCPServerForm rejects "Office DHCP" with the Kea-specific message', async () => {
+    const user = userEvent.setup()
+    const spy = vi.fn()
+    render(<DHCPServerForm loading={false} onSubmit={spy} />)
+
+    await user.clear(screen.getByRole('textbox', { name: 'Name' }))
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'Office DHCP')
+    await user.click(screen.getByRole('button', { name: 'Create Server' }))
+
+    expect(
+      await screen.findByText(
+        'This name is written into the Kea configuration: use letters, digits and hyphens (e.g. dhcp-primary)',
+      ),
+    ).toBeInTheDocument()
+    expect(spy).not.toHaveBeenCalled()
   })
 })
 

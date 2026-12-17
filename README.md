@@ -8,7 +8,7 @@ Viswall provides a centralized management layer for security-critical network se
 
 ### Core Capabilities
 
-**Multi-Instance Management.** A single Viswall manager can control dozens of edge instances. Each instance represents a physical or virtual appliance running firewall, VPN, or mail services. The manager tracks instance health through periodic heartbeats, collects metrics, and maintains a configuration version for each node so agents know when to pull updated rules.
+**Multi-Instance Management.** A single Viswall manager can control dozens of edge instances. Each instance represents a physical or virtual appliance running firewall, VPN, or mail services. The manager tracks instance health through periodic heartbeats, collects metrics, and deploys configuration to its agents on demand.
 
 **Firewall Rules, NAT, and Traffic Shaping.** Define accept, drop, and reject rules across input, output, and forward chains. Rules support protocol filtering, source and destination IP ranges, and port specifications. NAT rules handle address translation. Traffic shaping policies define per-interface bandwidth controls and class-based QoS. Policies are authored in the web UI or via API, stored in the manager's database, and applied to instances through the firewall agent.
 
@@ -71,7 +71,7 @@ Viswall separates the control plane (manager) from the data plane (agents). This
 
 **Nginx** (`deployments/docker/nginx/`). Acts as a reverse proxy in front of the API Gateway and Web UI containers. Handles TLS termination using either self-signed certificates or Let's Encrypt. Also proxies `/sogo` to the SOGo groupware container.
 
-**Agents** (`services/firewall-service/`, `mail-service/`, `vpn-service/`, `dns-service/`, `dhcp-service/`, `node-agent/`). Lightweight Python services that run on each managed instance. They poll the manager for configuration changes (via heartbeat responses that include a config version) and apply rules locally using iptables/nftables, Postfix/Dovecot, WireGuard/IPsec tools, BIND9, or Kea DHCP. All are wired into the Docker Compose stack. On this production host `firewall-service` and `vpn-service` run enabled (not commented out), and `node-agent` runs host-network; they are host-equivalent with `privileged: true`, `network_mode: host` and `pid: host`, because they manipulate the host's netfilter, WireGuard config, systemd units and netplan.
+**Agents** (`services/firewall-service/`, `mail-service/`, `vpn-service/`, `dns-service/`, `dhcp-service/`, `node-agent/`). Lightweight Python services that run on each managed instance. They receive configuration only when an administrator deploys it, and apply rules locally using iptables/nftables, Postfix/Dovecot, WireGuard/IPsec tools, BIND9, or Kea DHCP. All are wired into the Docker Compose stack. On this production host `firewall-service` and `vpn-service` run enabled (not commented out), and `node-agent` runs host-network; they are host-equivalent with `privileged: true`, `network_mode: host` and `pid: host`, because they manipulate the host's netfilter, WireGuard config, systemd units and netplan.
 
 **PostgreSQL** (primary database). Stores all persistent state: users, instances, firewall rules, VPN servers and clients, mail domains and users, metrics snapshots, audit logs, routing policies, QoS policies, and LLM configuration. SQLAlchemy 2.0 async models live in `shared/models.py`.
 
@@ -107,6 +107,8 @@ cp .env.example .env
 docker-compose up -d
 ```
 
+When code changed since the last build, start with `docker-compose up -d --build` so the images match the working tree (an older image migrates a fresh database only to its own older head).
+
 This starts PostgreSQL, Redis, the API Gateway, Web UI, Nginx (with TLS), Prometheus, Grafana, and SOGo on a single machine. Nginx handles TLS termination and routes traffic to the appropriate backend.
 
 Access points after deployment:
@@ -114,6 +116,8 @@ Access points after deployment:
 - API: `https://viswall.example.com/api/v1`
 - Grafana: `https://viswall.example.com/grafana`
 - SOGo: `https://viswall.example.com/sogo`
+
+The compose file disables nginx by default (profile `disabled`), in which case the web UI is served on `http://localhost:8088` and the API on `http://localhost:8010`.
 
 ### Manager and Agent Nodes (Distributed)
 
@@ -141,7 +145,7 @@ Agents need:
 - Reachability to the manager's API endpoint over HTTPS
 - A unique API key per instance, stored in the manager database (`NODE_INSTANCE_ID` / `NODE_API_KEY` for the node-agent)
 
-Agents register with the manager through the heartbeat endpoint. The manager responds with the current configuration version; if the version differs from what the agent has applied, the agent pulls the full configuration and applies it locally.
+Agents register with the manager through the heartbeat endpoint, and heartbeats report liveness only. Configuration reaches an agent only when an admin deploys it (Firewall -> Deploy, Routing -> Apply Rules, `POST /firewall/apply/{id}`, or `viswall firewall apply`). An agent that misses a deploy keeps its last applied state until the next deploy.
 
 **Ansible Playbooks.** For organizations managing many instances, Ansible playbooks in `deployments/ansible/` automate manager and agent node deployment. The playbooks install Docker, generate TLS certificates, configure Nginx, and start the appropriate services based on the target node's role (`manager` or `agent`).
 
@@ -320,7 +324,11 @@ cp .env.example .env
 docker-compose up -d
 ```
 
-Then open `https://localhost` (or your configured domain) and log in with the default admin credentials.
+When code changed since the last build, start with `docker-compose up -d --build` so the images match the working tree (an older image migrates a fresh database only to its own older head).
+
+Then open `https://localhost` (or your configured domain).
+
+**First admin.** Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` (optionally `ADMIN_EMAIL`) in `.env` before the first start; the account is created only while the users table is empty. There is no built-in default.
 
 ---
 

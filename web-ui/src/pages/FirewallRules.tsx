@@ -12,6 +12,7 @@ import {
   useFirewallStats,
   useFirewallStatus,
   useRollbackFirewall,
+  isFirewallAgentUnreachable,
 } from '../hooks/useApi'
 import {
   Badge,
@@ -36,6 +37,7 @@ import {
 import { FirewallRuleForm } from '../components/forms/FirewallRuleForm'
 import { toast } from '../components/ui/Toaster'
 import { getErrMsg } from '../lib/utils'
+import { parseUtc } from '../lib/date'
 import type { FirewallRule, FirewallRuleCreate, FirewallRuleUpdate } from '../types'
 import { FirewallAction } from '../types'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -80,26 +82,35 @@ export function FirewallRules() {
   const [showRollbackConfirm, setShowRollbackConfirm] = useState(false)
 
   // Reachable = agent payload shape (timestamp/nftables); unreachable = gateway zeroed fallback.
-  const agentReachable =
-    !!stats &&
-    (typeof stats.timestamp === 'string' || typeof stats.nftables === 'object')
+  const agentReachable = !isFirewallAgentUnreachable(stats)
 
+  // Save failures propagate to FirewallRuleForm, whose inline banner is the
+  // single error surface — no toast, and the dialog stays open because the
+  // close only runs after mutateAsync resolves.
   const handleCreate = async (data: FirewallRuleCreate | FirewallRuleUpdate) => {
     await createMutation.mutateAsync(data as FirewallRuleCreate)
+    toast.success('Rule created (not deployed)')
     setShowCreate(false)
   }
 
   const handleUpdate = async (data: FirewallRuleUpdate) => {
     if (editTarget) {
       await updateMutation.mutateAsync({ id: editTarget.id, ...data })
+      toast.success('Rule updated (not deployed)')
       setEditTarget(null)
     }
   }
 
   const handleDelete = async () => {
-    if (deleteTarget) {
+    if (!deleteTarget) return
+    try {
       await deleteMutation.mutateAsync(deleteTarget.id)
+      toast.success('Rule deleted (not deployed)')
       setDeleteTarget(null)
+    } catch (e) {
+      // Deletion has no form/banner surface — report via toast, keep the
+      // dialog open so the user can retry or cancel.
+      toast.error(getErrMsg(e))
     }
   }
 
@@ -108,7 +119,10 @@ export function FirewallRules() {
       updateMutation.mutate(
         { id: toggleTarget.id, enabled: !toggleTarget.enabled },
         {
-          onSuccess: () => toast.success(`Rule ${toggleTarget.enabled ? 'disabled' : 'enabled'}`),
+          onSuccess: () =>
+            toast.success(
+              `Rule ${toggleTarget.enabled ? 'disabled' : 'enabled'} (not deployed)`,
+            ),
           onError: (e) => toast.error(getErrMsg(e)),
         },
       )
@@ -168,7 +182,13 @@ export function FirewallRules() {
             variant="ghost"
             onClick={(e) => {
               e.stopPropagation()
-              reorderMutation.mutate({ ruleId: rule.id, direction: 'up' })
+              reorderMutation.mutate(
+                { ruleId: rule.id, direction: 'up' },
+                {
+                  onSuccess: () => toast.success('Rule moved (not deployed)'),
+                  onError: (e) => toast.error(getErrMsg(e)),
+                },
+              )
             }}
             disabled={reorderMutation.isPending}
           />
@@ -179,7 +199,13 @@ export function FirewallRules() {
             variant="ghost"
             onClick={(e) => {
               e.stopPropagation()
-              reorderMutation.mutate({ ruleId: rule.id, direction: 'down' })
+              reorderMutation.mutate(
+                { ruleId: rule.id, direction: 'down' },
+                {
+                  onSuccess: () => toast.success('Rule moved (not deployed)'),
+                  onError: (e) => toast.error(getErrMsg(e)),
+                },
+              )
             }}
             disabled={reorderMutation.isPending}
           />
@@ -308,7 +334,7 @@ export function FirewallRules() {
             <div className="text-sm text-on-surface-muted">
               Last reported
               <span className="ml-1 font-mono text-on-surface">
-                {new Date(stats.timestamp).toLocaleString()}
+                {parseUtc(stats.timestamp).toLocaleString()}
               </span>
             </div>
           )}
@@ -316,7 +342,7 @@ export function FirewallRules() {
             <div className="text-sm text-on-surface-muted">
               Last applied
               <span className="ml-1 font-mono text-on-surface">
-                {new Date(status.last_applied_at).toLocaleString()}
+                {parseUtc(status.last_applied_at).toLocaleString()}
               </span>
             </div>
           )}
@@ -356,7 +382,13 @@ export function FirewallRules() {
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() =>
-                    reorderMutation.mutate({ ruleId: rule.id, direction: 'up' })
+                    reorderMutation.mutate(
+                      { ruleId: rule.id, direction: 'up' },
+                      {
+                        onSuccess: () => toast.success('Rule moved (not deployed)'),
+                        onError: (e) => toast.error(getErrMsg(e)),
+                      },
+                    )
                   }
                 >
                   <ArrowUp className="h-4 w-4 mr-2" />
@@ -364,7 +396,13 @@ export function FirewallRules() {
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() =>
-                    reorderMutation.mutate({ ruleId: rule.id, direction: 'down' })
+                    reorderMutation.mutate(
+                      { ruleId: rule.id, direction: 'down' },
+                      {
+                        onSuccess: () => toast.success('Rule moved (not deployed)'),
+                        onError: (e) => toast.error(getErrMsg(e)),
+                      },
+                    )
                   }
                 >
                   <ArrowDown className="h-4 w-4 mr-2" />

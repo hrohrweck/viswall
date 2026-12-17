@@ -23,7 +23,8 @@ live baseline for todo 48).
 
 DRY-RUN by default: parse + print the plan, never opens a socket. --apply POSTs
 rows (admin JWT from VISWALL_TOKEN, skips names that already exist — never
-overwrites console rows); --rollback deletes only the rows in --import-manifest.
+overwrites console rows) and then deploys the rules to the instance agent as an
+explicit final step; --rollback deletes only the rows in --import-manifest.
 """
 
 # allow: SIZE_OK — plan todo 34 mandates exactly ONE file
@@ -491,7 +492,8 @@ def main() -> int:
     mode.add_argument("--dry-run", action="store_true",
                       help="default: parse and print the plan; no API, no writes")
     mode.add_argument("--apply", action="store_true",
-                      help="POST planned rows (skips names that already exist)")
+                      help="POST planned rows (skips names that already exist), "
+                           "then deploy to the instance")
     mode.add_argument("--rollback", action="store_true",
                       help="DELETE the rows recorded in --import-manifest")
     args = ap.parse_args()
@@ -523,7 +525,17 @@ def main() -> int:
         return 1
     try:
         if args.apply:
-            return apply_rows(plan.rows, args)
+            rc = apply_rows(plan.rows, args)
+            if rc == 0:
+                token = _token()
+                base = args.api_url.rstrip("/")
+                try:
+                    _http("POST", f"{base}/firewall/apply/{args.instance_id}", token)
+                except ApiError as exc:
+                    print(f"DEPLOY FAILED: {exc}", file=sys.stderr)
+                    sys.exit(5)
+                print(f"deployed rules to instance {args.instance_id}")
+            return rc
         if args.rollback:
             return rollback_rows(args)
     except ApiError as exc:

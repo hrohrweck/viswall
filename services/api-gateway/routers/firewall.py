@@ -106,12 +106,6 @@ async def create_firewall_rule(
 
     await db.refresh(rule)
 
-    # Synchronous dispatch: agent failure → 502, DB write kept (desired-state).
-    try:
-        await apply_firewall_config(db, instance_id, user_id=admin_id)
-    except AgentClientError as e:
-        raise HTTPException(status_code=502, detail=f"Agent error: {e}")
-
     return FirewallRuleResponse.model_validate(rule)
 
 
@@ -158,11 +152,6 @@ async def update_firewall_rule(
 
     await db.refresh(rule)
 
-    try:
-        await apply_firewall_config(db, rule.instance_id, user_id=admin_id)
-    except AgentClientError as e:
-        raise HTTPException(status_code=502, detail=f"Agent error: {e}")
-
     return FirewallRuleResponse.model_validate(rule)
 
 
@@ -185,18 +174,13 @@ async def delete_firewall_rule(
     # Audit log
     await log_audit(db=db, user_id=admin_id, action="delete", resource_type="firewall_rule", resource_id=rule_id, instance_id=instance_id)
 
-    try:
-        await apply_firewall_config(db, instance_id, user_id=admin_id)
-    except AgentClientError as e:
-        raise HTTPException(status_code=502, detail=f"Agent error: {e}")
-
     return None
 
 
 @router.post("/rules/{rule_id}/move")
 async def move_rule(
     rule_id: int,
-    direction: str,  # up, down, top, bottom
+    direction: str,  # up, down
     admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
@@ -206,6 +190,16 @@ async def move_rule(
 
     if not rule:
         raise HTTPException(status_code=404, detail="Rule not found")
+
+    if direction not in ("up", "down"):
+        # "top"/"bottom" were accepted historically but silently did nothing;
+        # reject them instead of reporting a move that never happened.
+        raise HTTPException(
+            status_code=422,
+            detail="direction must be 'up' or 'down'",
+        )
+
+    before = rule.order_index
 
     # Reorder logic
     if direction == "up":
@@ -241,11 +235,20 @@ async def move_rule(
             rule.order_index, below.order_index = below.order_index, rule.order_index
 
     await db.commit()
+    await db.refresh(rule)
+    after = rule.order_index
 
-    try:
-        await apply_firewall_config(db, rule.instance_id, user_id=admin_id)
-    except AgentClientError as e:
-        raise HTTPException(status_code=502, detail=f"Agent error: {e}")
+    # Audit log
+    await log_audit(
+        db=db,
+        user_id=admin_id,
+        action="update",
+        resource_type="firewall_rule",
+        resource_id=str(rule_id),
+        instance_id=rule.instance_id,
+        old_value={"order_index": before},
+        new_value={"order_index": after},
+    )
 
     return {"status": "moved", "direction": direction}
 
@@ -253,12 +256,21 @@ async def move_rule(
 @router.post("/apply/{instance_id}")
 async def apply_firewall(
     instance_id: int,
-    background_tasks: BackgroundTasks,
     admin_id: int = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Apply firewall configuration to instance"""
-    background_tasks.add_task(reload_firewall, instance_id)
-    return {"status": "queued"}
+    """Deploy the instance's desired firewall state (rules, NAT, policy
+    routing) to its agent. Synchronous."""
+    result = await db.execute(select(Instance).where(Instance.id == instance_id))
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Instance not found")
+
+    try:
+        await apply_firewall_config(db, instance_id, user_id=admin_id)
+    except AgentClientError as e:
+        raise HTTPException(status_code=502, detail=f"Agent error: {e}")
+
+    return {"status": "ok", "instance_id": instance_id}
 
 
 # ============================================================================
@@ -305,7 +317,6 @@ async def list_nat_rules(
 async def create_nat_rule(
     instance_id: int,
     data: NATRuleCreate,
-    background_tasks: BackgroundTasks,
     admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
@@ -328,8 +339,8 @@ async def create_nat_rule(
     db.add(rule)
     await db.commit()
     await db.refresh(rule)
-
-    background_tasks.add_task(reload_firewall, instance_id)
+    # Audit log
+    await log_audit(db=db, user_id=admin_id, action="create", resource_type="nat_rule", resource_id=rule.id, instance_id=instance_id)
 
     return NATRuleResponse.model_validate(rule)
 
@@ -363,7 +374,6 @@ async def list_routing_rules(
 async def create_routing_rule(
     instance_id: int,
     data: RoutingRuleCreate,
-    background_tasks: BackgroundTasks,
     admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
@@ -385,8 +395,8 @@ async def create_routing_rule(
     db.add(rule)
     await db.commit()
     await db.refresh(rule)
-
-    background_tasks.add_task(reload_firewall, instance_id)
+    # Audit log
+    await log_audit(db=db, user_id=admin_id, action="create", resource_type="routing_rule", resource_id=rule.id, instance_id=instance_id)
 
     return RoutingRuleResponse.model_validate(rule)
 
@@ -1047,17 +1057,3 @@ async def rollback_firewall(
             detail=f"Firewall rollback failed: {e}", user_id=admin_id,
         )
         raise HTTPException(status_code=502, detail=f"Agent error: {e}")
-
-
-async def reload_firewall(instance_id: int):
-    """Push the desired firewall state of an instance to its agent.
-
-    Background-task entry point (``background_tasks.add_task``): opens its
-    own session after the response is sent, following the ``apply_qos_policy``
-    fresh-session pattern. Failures are audit-logged by
-    ``apply_firewall_config``; the DB keeps the desired state.
-    """
-    from shared.database import AsyncSessionLocal
-
-    async with AsyncSessionLocal() as db:
-        await apply_firewall_config(db, instance_id)

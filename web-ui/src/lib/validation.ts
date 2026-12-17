@@ -95,6 +95,14 @@ export const hostname = z
   .string()
   .refine(isHostname, 'Enter a valid hostname (e.g. edge-berlin-01)')
 
+/** Service name written into generated configuration (e.g. Kea this-server-name and HA peers). */
+export const serviceName = z
+  .string()
+  .refine(
+    isHostname,
+    'This name is written into the Kea configuration: use letters, digits and hyphens (e.g. dhcp-primary)',
+  )
+
 /** Domain name — hostname with at least two dot-separated labels (e.g. `example.internal`). */
 export const domainName = z
   .string()

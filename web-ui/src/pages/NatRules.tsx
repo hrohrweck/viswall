@@ -103,7 +103,11 @@ export function NatRules() {
       header: 'Translation',
       render: (rule: NATRule) => (
         <span className="text-sm text-on-surface-muted">
-          {rule.to_source || rule.to_destination || '-'}
+          {(rule.type === NATType.SNAT
+            ? rule.to_source
+            : rule.type === NATType.DNAT
+              ? rule.to_destination
+              : null) || '-'}
         </span>
       ),
     },
@@ -174,8 +178,21 @@ interface NATRuleFormProps {
   isSubmitting: boolean
 }
 
+interface NATRuleFormData {
+  name: string
+  type: NATType
+  enabled: boolean
+  interface: string
+  source_network: string
+  dest_network: string
+  to_source: string
+  to_destination: string
+  service_protocol: string
+  service_ports: string
+}
+
 function NATRuleForm({ onSubmit, onCancel, isSubmitting }: NATRuleFormProps) {
-  const [formData, setFormData] = useState<NATRuleCreate>({
+  const [formData, setFormData] = useState<NATRuleFormData>({
     name: '',
     type: NATType.SNAT,
     enabled: true,
@@ -190,7 +207,19 @@ function NATRuleForm({ onSubmit, onCancel, isSubmitting }: NATRuleFormProps) {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    onSubmit(formData)
+    onSubmit({
+      name: formData.name.trim(),
+      type: formData.type,
+      enabled: formData.enabled,
+      interface: formData.interface.trim() || null,
+      source_network: formData.source_network.trim() || null,
+      dest_network: formData.dest_network.trim() || null,
+      to_source: formData.type === NATType.SNAT ? formData.to_source.trim() || null : null,
+      to_destination:
+        formData.type === NATType.DNAT ? formData.to_destination.trim() || null : null,
+      service_protocol: formData.service_protocol,
+      service_ports: formData.service_ports.trim() || null,
+    })
   }
 
   return (
@@ -208,7 +237,10 @@ function NATRuleForm({ onSubmit, onCancel, isSubmitting }: NATRuleFormProps) {
       <Field label="Type">
         <Select
           value={formData.type}
-          onChange={(e) => setFormData({ ...formData, type: e.target.value as NATType })}
+          onChange={(e) => {
+            const next = e.target.value as NATType
+            setFormData({ ...formData, type: next, to_source: '', to_destination: '' })
+          }}
         >
           <option value={NATType.SNAT}>Source NAT (SNAT)</option>
           <option value={NATType.DNAT}>Destination NAT (DNAT)</option>

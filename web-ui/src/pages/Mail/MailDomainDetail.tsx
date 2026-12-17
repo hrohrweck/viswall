@@ -18,6 +18,7 @@ import {
   useUpdateMailAlias,
   useDeleteMailAlias,
   useUpdateMailDomain,
+  useInstance,
 } from '../../hooks/useApi'
 import {
   PageHeader,
@@ -63,6 +64,7 @@ export function MailDomainDetail() {
   const { selectedInstanceId } = useInstanceStore()
   const domainId = Number(id)
   const { data: domain, isLoading, isError, refetch } = useMailDomain(selectedInstanceId!, domainId)
+  const { data: instance } = useInstance(domain?.instance_id ?? 0)
   const { data: users } = useMailUsers(selectedInstanceId!, domainId)
   const deleteDomainMutation = useDeleteMailDomain(selectedInstanceId!)
   const createMutation = useCreateMailUser(selectedInstanceId!, domainId)
@@ -133,9 +135,13 @@ export function MailDomainDetail() {
   }
 
   const handleCreateUser = async (values: { username: string; full_name?: string; password?: string }) => {
-    await createMutation.mutateAsync(values)
-    toast.success(`Mailbox "${values.username}@${domain.domain}" created`)
-    setShowCreateUser(false)
+    try {
+      await createMutation.mutateAsync(values)
+      toast.success(`Mailbox "${values.username}@${domain.domain}" created`)
+      setShowCreateUser(false)
+    } catch (e) {
+      toast.error(getErrMsg(e))
+    }
   }
 
   const handleDeleteDomain = async () => {
@@ -150,26 +156,38 @@ export function MailDomainDetail() {
 
   const handleDeleteUser = async () => {
     if (!deleteUserTarget) return
-    await deleteMutation.mutateAsync(deleteUserTarget.id)
-    toast.success(`Mailbox "${deleteUserTarget.username}" deleted`)
-    setDeleteUserTarget(null)
+    try {
+      await deleteMutation.mutateAsync(deleteUserTarget.id)
+      toast.success(`Mailbox "${deleteUserTarget.username}" deleted`)
+      setDeleteUserTarget(null)
+    } catch (e) {
+      toast.error(getErrMsg(e))
+    }
   }
 
   const handleDkimRegenerate = async () => {
-    await dkimMutation.mutateAsync(domain.id)
-    toast.success('DKIM key regenerated — update your DNS record')
-    setShowDkimConfirm(false)
+    try {
+      await dkimMutation.mutateAsync(domain.id)
+      toast.success('DKIM key regenerated — update your DNS record')
+      setShowDkimConfirm(false)
+    } catch (e) {
+      toast.error(getErrMsg(e))
+    }
   }
 
   const handleGroupwareToggle = async () => {
-    if (domain.groupware_enabled) {
-      await disableGroupware.mutateAsync()
-      toast.success('SOGo groupware disabled')
-    } else {
-      await enableGroupware.mutateAsync()
-      toast.success('SOGo groupware enabled')
+    try {
+      if (domain.groupware_enabled) {
+        await disableGroupware.mutateAsync()
+        toast.success('SOGo groupware disabled')
+      } else {
+        await enableGroupware.mutateAsync()
+        toast.success('SOGo groupware enabled')
+      }
+      setShowGroupwareConfirm(false)
+    } catch (e) {
+      toast.error(getErrMsg(e))
     }
-    setShowGroupwareConfirm(false)
   }
 
   const handleCreateAlias = async (values: { source: string; destinations: string[]; enabled: boolean }) => {
@@ -330,7 +348,7 @@ export function MailDomainDetail() {
 
       <PageHeader
         title={domain.domain}
-        description={`Instance ${domain.instance_id}`}
+        description={instance?.name ?? `Instance ${domain?.instance_id}`}
         primaryAction={
           <DropdownMenu>
             <DropdownMenuTrigger label="Domain actions" />

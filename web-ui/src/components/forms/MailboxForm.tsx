@@ -56,6 +56,7 @@ export function MailboxForm({ domain, loading, onSubmit, onCancel }: MailboxForm
             className="rounded-r-none"
             aria-label="Username"
             {...register('username')}
+            autoComplete="off"
           />
           <span className="inline-flex items-center px-3 rounded-r-card border border-l-0 border-border bg-surface-elevated text-sm text-on-surface-muted">
             @{domain}
@@ -66,7 +67,7 @@ export function MailboxForm({ domain, loading, onSubmit, onCancel }: MailboxForm
         <Input {...register('full_name')} />
       </Field>
       <Field label="Password" helper="Leave empty to auto-generate">
-        <Input type="password" placeholder="Auto-generate" {...register('password')} />
+        <Input type="password" placeholder="Auto-generate" {...register('password')} autoComplete="new-password" />
       </Field>
       <div className="flex justify-end gap-3 pt-2">
         <Button type="button" variant="secondary" onClick={onCancel}>

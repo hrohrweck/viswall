@@ -335,8 +335,10 @@ export function useCreateFirewallRule(instanceId: number) {
 export function useUpdateFirewallRule(instanceId: number) {
   const qc = useQueryClient()
   return useMutation({
+    // Rule URLs are rule-scoped: /firewall/rules/{rule_id} (the instance comes
+    // from the token) — instanceId stays a hook arg only for invalidation.
     mutationFn: async ({ id, ...body }: FirewallRuleUpdate & { id: number }) => {
-      const { data } = await api.patch(`/firewall/rules/${instanceId}/${id}`, body)
+      const { data } = await api.patch(`/firewall/rules/${id}`, body)
       return data as FirewallRule
     },
     onSuccess: () => {
@@ -349,7 +351,7 @@ export function useDeleteFirewallRule(instanceId: number) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: async (ruleId: number) => {
-      await api.delete(`/firewall/rules/${instanceId}/${ruleId}`)
+      await api.delete(`/firewall/rules/${ruleId}`)
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.firewallRules(instanceId) })
@@ -361,7 +363,7 @@ export function useReorderFirewallRule(instanceId: number) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: async ({ ruleId, direction }: { ruleId: number; direction: 'up' | 'down' }) => {
-      await api.post(`/firewall/rules/${instanceId}/reorder/${ruleId}/${direction}`)
+      await api.post(`/firewall/rules/${ruleId}/move`, null, { params: { direction } })
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.firewallRules(instanceId) })
@@ -491,7 +493,9 @@ export function useDeployFirewall(instanceId: number) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: async () => {
-      const { data } = await api.post(`/firewall/apply/${instanceId}`)
+      const { data } = await api.post<{ status: 'ok'; instance_id: number }>(
+        `/firewall/apply/${instanceId}`,
+      )
       return data
     },
     onSuccess: () => {
@@ -499,6 +503,11 @@ export function useDeployFirewall(instanceId: number) {
       qc.invalidateQueries({ queryKey: queryKeys.firewallStatus(instanceId) })
     },
   })
+}
+
+/** Unreachable when stats are absent or the gateway zeroed fallback (no agent timestamp/nftables). */
+export function isFirewallAgentUnreachable(stats: FirewallStats | undefined): boolean {
+  return !stats || (typeof stats.timestamp !== 'string' && typeof stats.nftables !== 'object')
 }
 
 export function useFirewallStats(
@@ -512,7 +521,8 @@ export function useFirewallStats(
       return data
     },
     enabled: !!instanceId,
-    refetchInterval: 30_000,
+    refetchInterval: (query) =>
+      isFirewallAgentUnreachable(query.state.data) ? 120_000 : 30_000,
     ...options,
   })
 }
@@ -1460,6 +1470,7 @@ export function useCreateDNSZone(serverId: number) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.dnsZones(serverId) })
+      queryClient.invalidateQueries({ queryKey: ['dns-servers'] })
     },
   })
 }
@@ -1472,6 +1483,7 @@ export function useDeleteDNSZone(serverId: number) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.dnsZones(serverId) })
+      queryClient.invalidateQueries({ queryKey: ['dns-servers'] })
     },
   })
 }
@@ -1635,6 +1647,7 @@ export function useCreateDHCPSubnet(serverId: number) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.dhcpSubnets(serverId) })
+      queryClient.invalidateQueries({ queryKey: ['dhcp-servers'] })
     },
   })
 }
@@ -1647,6 +1660,7 @@ export function useDeleteDHCPSubnet(serverId: number) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.dhcpSubnets(serverId) })
+      queryClient.invalidateQueries({ queryKey: ['dhcp-servers'] })
     },
   })
 }

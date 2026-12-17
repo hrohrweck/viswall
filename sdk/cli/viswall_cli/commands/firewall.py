@@ -8,7 +8,7 @@ from viswall_cli.utils import get_client
 from viswall_cli.output import print_result, print_success, print_error
 from viswall.exceptions import ViswallAPIError
 
-app = typer.Typer(help="Manage firewall rules")
+app = typer.Typer(help="Manage firewall rules (writes go to desired state; deploy with `viswall firewall apply`)")
 
 
 @app.command("list")
@@ -18,7 +18,7 @@ def list_rules(
     token: Optional[str] = typer.Option(None, "--token", "-t"),
     format: str = typer.Option("table", "--format", "-f"),
 ) -> None:
-    """List firewall rules for an instance."""
+    """List firewall rules for an instance (desired state; deploy with `viswall firewall apply`)."""
     client = get_client(url=url, token=token)
     try:
         rules = client.firewall.list_rules(instance_id)
@@ -43,7 +43,7 @@ def create(
     token: Optional[str] = typer.Option(None, "--token", "-t"),
     format: str = typer.Option("json", "--format", "-f"),
 ) -> None:
-    """Create a firewall rule."""
+    """Create a firewall rule (stored in desired state; deploy with `viswall firewall apply`)."""
     client = get_client(url=url, token=token)
     try:
         data: Dict[str, Any] = {
@@ -76,7 +76,7 @@ def delete(
     url: Optional[str] = typer.Option(None, "--url", "-u"),
     token: Optional[str] = typer.Option(None, "--token", "-t"),
 ) -> None:
-    """Delete a firewall rule."""
+    """Delete a firewall rule (from desired state; deploy with `viswall firewall apply`)."""
     if not yes:
         confirm = typer.confirm(f"Delete rule {rule_id}?")
         if not confirm:
@@ -97,7 +97,7 @@ def apply(
     url: Optional[str] = typer.Option(None, "--url", "-u"),
     token: Optional[str] = typer.Option(None, "--token", "-t"),
 ) -> None:
-    """Apply firewall configuration to instance."""
+    """Deploy the instance's desired firewall state to the instance agent."""
     client = get_client(url=url, token=token)
     try:
         result = client.firewall.apply_rules(instance_id)

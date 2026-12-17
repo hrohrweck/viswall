@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
+import { toast } from 'sonner'
 
 import { MailDomains } from '../pages/Mail/MailDomains'
 import { MailDomainDetail } from '../pages/Mail/MailDomainDetail'
@@ -105,6 +106,8 @@ function setInstance(id: number | null) {
 
 beforeEach(() => {
   setInstance(1)
+  vi.mocked(toast.success).mockClear()
+  vi.mocked(toast.error).mockClear()
 })
 
 /* ================================================================== */
@@ -629,6 +632,59 @@ describe('Forwarding edit alias', () => {
     await waitFor(() => {
       expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('updated'))
     })
+  })
+})
+
+/* ================================================================== */
+/*  13b — Mail domain header resolves the instance name                */
+/* ================================================================== */
+
+describe('MailDomainDetail instance subtitle', () => {
+  it('shows the instance name instead of "Instance 1"', async () => {
+    render(<MailDomainDetail />, { wrapper: (p) => <DetailWrapper initialEntry="/mail/domains/1">{p.children}</DetailWrapper> })
+
+    await waitFor(() => {
+      expect(screen.getByText('example.test')).toBeInTheDocument()
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('edge-berlin-01')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Instance 1')).not.toBeInTheDocument()
+  })
+})
+
+/* ================================================================== */
+/*  13c — Add mailbox failure leaves modal open with error toast       */
+/* ================================================================== */
+
+describe('Add mailbox failure feedback', () => {
+  it('shows the server message and keeps the Add Mailbox modal open on 500', async () => {
+    server.use(
+      http.post('*/mail/users/:domainId', () =>
+        HttpResponse.json({ detail: 'Mailbox limit reached' }, { status: 500 }),
+      ),
+    )
+
+    render(<MailDomainDetail />, { wrapper: (p) => <DetailWrapper initialEntry="/mail/domains/1">{p.children}</DetailWrapper> })
+
+    await waitFor(() => {
+      expect(screen.getByText('example.test')).toBeInTheDocument()
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: /add mailbox/i }))
+    const modal = await screen.findByRole('dialog')
+    await userEvent.type(within(modal).getByLabelText('Username'), 'newuser')
+    await userEvent.click(within(modal).getByRole('button', { name: /create/i }))
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Mailbox limit reached'))
+    })
+    expect(toast.success).not.toHaveBeenCalledWith(expect.stringContaining('newuser@example.test'))
+
+    const openDialog = screen.getByRole('dialog')
+    expect(openDialog).toBeInTheDocument()
+    expect(within(openDialog).getByLabelText('Username')).toHaveValue('newuser')
   })
 })
 

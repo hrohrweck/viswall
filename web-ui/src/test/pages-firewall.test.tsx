@@ -1,22 +1,40 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
 import { server } from './msw/node'
 import { useInstanceStore } from '../stores/instance'
+import { toast } from 'sonner'
 import { firewallRules, natRules } from './msw/fixtures'
 import { FirewallRules } from '../pages/FirewallRules'
 import { NatRules } from '../pages/NatRules'
 
 /**
- * FirewallRules + NatRules page tests — Task 18.
+ * FirewallRules + NatRules page tests — Task 18, extended by Task 14.
  *
  * Covers: deploy path fix, deploy checkbox gating, Switch toggle confirm,
- * reorder aria-labels, table search filtering, NAT create toast, and
- * instance-notice rendering.
+ * reorder aria-labels, table search filtering, instance-notice rendering,
+ * and (Task 14) the real rule endpoints: PATCH/DELETE /firewall/rules/:ruleId,
+ * POST /firewall/rules/:ruleId/move?direction=, save-versus-deploy toasts,
+ * and deploy agent-error surfacing.
  */
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+    loading: vi.fn(),
+    dismiss: vi.fn(),
+    message: vi.fn(),
+    promise: vi.fn(),
+    custom: vi.fn(),
+  },
+  Toaster: () => null,
+}))
 
 function createWrapper() {
   const qc = new QueryClient({
@@ -33,7 +51,15 @@ function createWrapper() {
 
 beforeEach(() => {
   useInstanceStore.setState({ selectedInstanceId: 1 })
+  vi.mocked(toast.success).mockClear()
+  vi.mocked(toast.error).mockClear()
 })
+
+/** Open the kebab menu of the row containing `ruleName` (the pages-mail pattern). */
+async function openRowActions(ruleName: string) {
+  const row = (await screen.findByText(ruleName)).closest('tr') as HTMLTableRowElement
+  await userEvent.click(within(row).getByLabelText('Actions'))
+}
 
 describe('FirewallRules', () => {
   it('deploy path uses /firewall/apply/ not /firewall/deploy/', async () => {
@@ -68,6 +94,47 @@ describe('FirewallRules', () => {
     })
     // The dialog interaction chain is slow on loaded CI agents — allow more
     // than vitest's 5s default before the whole test times out.
+  }, 20000)
+
+  it('deploy with a 200 handler shows the deployed toast', async () => {
+    const Wrapper = createWrapper()
+    render(<FirewallRules />, { wrapper: Wrapper })
+
+    await screen.findByText('Allow HTTPS inbound')
+
+    await userEvent.click(screen.getByRole('button', { name: /deploy/i }))
+    const checkbox = await screen.findByRole('checkbox')
+    await userEvent.click(checkbox)
+    const deployBtns = screen.getAllByRole('button', { name: /deploy/i })
+    await userEvent.click(deployBtns[deployBtns.length - 1])
+
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith('Firewall rules deployed')
+    })
+  }, 20000)
+
+  it('apply failure surfaces the agent error and never shows the deployed toast', async () => {
+    server.use(
+      http.post('/api/v1/firewall/apply/:instanceId', () =>
+        HttpResponse.json({ detail: 'Agent error: x' }, { status: 502 }),
+      ),
+    )
+
+    const Wrapper = createWrapper()
+    render(<FirewallRules />, { wrapper: Wrapper })
+
+    await screen.findByText('Allow HTTPS inbound')
+
+    await userEvent.click(screen.getByRole('button', { name: /deploy/i }))
+    const checkbox = await screen.findByRole('checkbox')
+    await userEvent.click(checkbox)
+    const deployBtns = screen.getAllByRole('button', { name: /deploy/i })
+    await userEvent.click(deployBtns[deployBtns.length - 1])
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Agent error: x')
+    })
+    expect(toast.success).not.toHaveBeenCalledWith('Firewall rules deployed')
   }, 20000)
 
   it('deploy dialog: confirm button disabled until review checkbox checked', async () => {
@@ -161,6 +228,162 @@ describe('FirewallRules', () => {
       screen.getByText(/Select an instance from the top bar to manage its firewall/i),
     ).toBeInTheDocument()
   })
+})
+
+/* ------------------------------------------------------------------ */
+/*  Task 14 — real rule endpoints + save-versus-deploy feedback        */
+/* ------------------------------------------------------------------ */
+
+describe('FirewallRules rule mutations', () => {
+  beforeEach(() => {
+    // Tripwire: the legacy instance-scoped rule URLs must never be hit.
+    // Method-scoped to PATCH/DELETE so the legitimate two-segment
+    // POST /firewall/rules/:ruleId/move cannot match.
+    server.use(
+      http.patch('/api/v1/firewall/rules/:instanceId/:ruleId', () => {
+        throw new Error('legacy instance-scoped PATCH /rules/:instanceId/:ruleId hit')
+      }),
+      http.delete('/api/v1/firewall/rules/:instanceId/:ruleId', () => {
+        throw new Error('legacy instance-scoped DELETE /rules/:instanceId/:ruleId hit')
+      }),
+    )
+  })
+
+  it('editing a rule PATCHes /api/v1/firewall/rules/:ruleId with the body and shows the not-deployed toast', async () => {
+    let patchUrl = ''
+    let patchBody: Record<string, unknown> = {}
+    server.use(
+      http.patch('/api/v1/firewall/rules/:ruleId', async ({ request }) => {
+        patchUrl = new URL(request.url).pathname
+        patchBody = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json(firewallRules[0])
+      }),
+    )
+
+    render(<FirewallRules />, { wrapper: createWrapper() })
+
+    await openRowActions('Allow HTTPS inbound')
+    await userEvent.click(await screen.findByText('Edit'))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('Edit Firewall Rule')
+    const desc = within(dialog).getByLabelText('Description')
+    await userEvent.clear(desc)
+    await userEvent.type(desc, 'Updated via QA')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save Rule' }))
+
+    await waitFor(() => {
+      expect(patchUrl).toBe('/api/v1/firewall/rules/1')
+    })
+    expect(patchBody.name).toBe('Allow HTTPS inbound')
+    expect(patchBody.description).toBe('Updated via QA')
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith('Rule updated (not deployed)')
+    })
+  }, 20000)
+
+  it('confirming the toggle sends PATCH /api/v1/firewall/rules/:id with {enabled:false}', async () => {
+    let patchUrl = ''
+    let patchBody: Record<string, unknown> | null = null
+    server.use(
+      http.patch('/api/v1/firewall/rules/:ruleId', async ({ request }) => {
+        patchUrl = new URL(request.url).pathname
+        patchBody = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json({ ...firewallRules[0], enabled: false })
+      }),
+    )
+
+    render(<FirewallRules />, { wrapper: createWrapper() })
+
+    await screen.findByText('Allow HTTPS inbound')
+    const row = screen.getByText('Allow HTTPS inbound').closest('tr') as HTMLTableRowElement
+    await userEvent.click(within(row).getByRole('switch'))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent(/Disable rule/)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Disable' }))
+
+    await waitFor(() => {
+      expect(patchUrl).toBe('/api/v1/firewall/rules/1')
+    })
+    expect(patchBody).toEqual({ enabled: false })
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith('Rule disabled (not deployed)')
+    })
+  }, 20000)
+
+  it('deleting sends DELETE /api/v1/firewall/rules/:ruleId', async () => {
+    let deleteUrl = ''
+    server.use(
+      http.delete('/api/v1/firewall/rules/:ruleId', ({ request }) => {
+        deleteUrl = new URL(request.url).pathname
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+
+    render(<FirewallRules />, { wrapper: createWrapper() })
+
+    await openRowActions('Allow HTTPS inbound')
+    await userEvent.click(await screen.findByText('Delete'))
+
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    await waitFor(() => {
+      expect(deleteUrl).toBe('/api/v1/firewall/rules/1')
+    })
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith('Rule deleted (not deployed)')
+    })
+  }, 20000)
+
+  it('"Move up" sends POST /api/v1/firewall/rules/:id/move?direction=up', async () => {
+    let moveUrl = ''
+    let moveSearch = ''
+    server.use(
+      http.post('/api/v1/firewall/rules/:ruleId/move', ({ request }) => {
+        const url = new URL(request.url)
+        moveUrl = url.pathname
+        moveSearch = url.search
+        return HttpResponse.json({ ok: true })
+      }),
+    )
+
+    render(<FirewallRules />, { wrapper: createWrapper() })
+
+    await openRowActions('Allow HTTPS inbound')
+    await userEvent.click(await screen.findByText('Move up'))
+
+    await waitFor(() => {
+      expect(moveUrl).toBe('/api/v1/firewall/rules/1/move')
+    })
+    expect(moveSearch).toBe('?direction=up')
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith('Rule moved (not deployed)')
+    })
+  }, 20000)
+
+  it('delete failure shows the server message and keeps the dialog open', async () => {
+    server.use(
+      http.delete('/api/v1/firewall/rules/:ruleId', () =>
+        HttpResponse.json({ detail: 'Rule is referenced by a NAT rule' }, { status: 500 }),
+      ),
+    )
+
+    render(<FirewallRules />, { wrapper: createWrapper() })
+
+    await openRowActions('Allow HTTPS inbound')
+    await userEvent.click(await screen.findByText('Delete'))
+
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Rule is referenced by a NAT rule')
+    })
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toHaveTextContent(/Are you sure you want to delete/)
+  }, 20000)
 })
 
 describe('NatRules', () => {

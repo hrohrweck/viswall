@@ -30,6 +30,9 @@ class FirewallResource:
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """Create a firewall rule.
+
+        Changes are stored in the manager's desired state; call ``apply_rules``
+        to deploy them to the instance agent.
         
         Args:
             instance_id: Instance ID
@@ -68,15 +71,26 @@ class FirewallResource:
         return self._client._request("GET", f"/firewall/rules/detail/{rule_id}")
 
     def update_rule(self, rule_id: int, **kwargs: Any) -> Dict[str, Any]:
-        """Update firewall rule."""
+        """Update firewall rule.
+
+        Changes are stored in the manager's desired state; call ``apply_rules``
+        to deploy them to the instance agent.
+        """
         return self._client._request("PATCH", f"/firewall/rules/{rule_id}", json=kwargs)
 
     def delete_rule(self, rule_id: int) -> None:
-        """Delete firewall rule."""
+        """Delete firewall rule.
+
+        Changes are stored in the manager's desired state; call ``apply_rules``
+        to deploy them to the instance agent.
+        """
         self._client._request("DELETE", f"/firewall/rules/{rule_id}")
 
     def apply_rules(self, instance_id: int) -> Dict[str, Any]:
-        """Apply firewall configuration to instance."""
+        """Deploy the instance's desired firewall state (rules, NAT, policy routing) synchronously.
+
+        Raises on agent errors (HTTP 502).
+        """
         return self._client._request("POST", f"/firewall/apply/{instance_id}")
 
     def list_interfaces(self, instance_id: int) -> List[Dict[str, Any]]:

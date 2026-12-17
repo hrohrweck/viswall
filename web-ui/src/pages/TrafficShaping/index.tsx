@@ -51,33 +51,49 @@ export function TrafficShaping() {
   const updateMutation = useUpdateQoSPolicy(selectedInstanceId || 0)
 
   const handleCreate = async (data: QoSPolicyCreate | QoSPolicyUpdate) => {
-    await createMutation.mutateAsync(data as QoSPolicyCreate)
-    setShowPolicyForm(false)
-    toast.success('QoS policy created')
+    try {
+      await createMutation.mutateAsync(data as QoSPolicyCreate)
+      setShowPolicyForm(false)
+      toast.success('QoS policy created')
+    } catch (e) {
+      toast.error(getErrMsg(e))
+    }
   }
 
   const handleUpdate = async (data: QoSPolicyUpdate) => {
     if (editingPolicy) {
-      await updateMutation.mutateAsync({ id: editingPolicy.id, ...data })
-      setEditingPolicy(null)
-      setShowPolicyForm(false)
-      toast.success('QoS policy updated')
+      try {
+        await updateMutation.mutateAsync({ id: editingPolicy.id, ...data })
+        setEditingPolicy(null)
+        setShowPolicyForm(false)
+        toast.success('QoS policy updated')
+      } catch (e) {
+        toast.error(getErrMsg(e))
+      }
     }
   }
 
   const handleDelete = async () => {
     if (deleteTarget) {
-      await deleteMutation.mutateAsync(deleteTarget.id)
-      setDeleteTarget(null)
-      toast.success(`Deleted policy "${deleteTarget.name}"`)
+      try {
+        await deleteMutation.mutateAsync(deleteTarget.id)
+        setDeleteTarget(null)
+        toast.success(`Deleted policy "${deleteTarget.name}"`)
+      } catch (e) {
+        toast.error(getErrMsg(e))
+      }
     }
   }
 
   const handleApply = async () => {
     if (applyTarget) {
-      await applyMutation.mutateAsync(applyTarget.id)
-      setApplyTarget(null)
-      toast.success(`Applied policy "${applyTarget.name}"`)
+      try {
+        await applyMutation.mutateAsync(applyTarget.id)
+        setApplyTarget(null)
+        toast.success(`Applied policy "${applyTarget.name}"`)
+      } catch (e) {
+        toast.error(getErrMsg(e))
+      }
     }
   }
 

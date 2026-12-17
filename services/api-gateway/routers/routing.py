@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from typing import List, Optional
@@ -15,7 +15,6 @@ from shared.security import require_auth, require_admin
 from shared.audit_logger import log_audit
 from utils.agent_client import AgentClientError
 from utils.firewall_dispatch import apply_firewall_config
-from routers.firewall import reload_firewall
 
 router = APIRouter()
 
@@ -40,7 +39,6 @@ async def get_routing_rules(
 async def create_routing_rule(
     instance_id: int,
     data: RoutingRuleCreate,
-    background_tasks: BackgroundTasks,
     user_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
@@ -74,9 +72,6 @@ async def create_routing_rule(
 
     await db.refresh(rule)
 
-    # Policy routing rides in the firewall dispatch payload (mirrors routers.firewall NAT/routing wiring).
-    background_tasks.add_task(reload_firewall, instance_id)
-
     return RoutingRuleResponse.model_validate(rule)
 
 
@@ -105,7 +100,6 @@ async def get_routing_rule(
 async def update_routing_rule(
     rule_id: int,
     data: RoutingRuleUpdate,
-    background_tasks: BackgroundTasks,
     user_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
@@ -131,15 +125,12 @@ async def update_routing_rule(
 
     await db.refresh(rule)
 
-    background_tasks.add_task(reload_firewall, rule.instance_id)
-
     return RoutingRuleResponse.model_validate(rule)
 
 
 @router.delete("/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_routing_rule(
     rule_id: int,
-    background_tasks: BackgroundTasks,
     user_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
@@ -159,9 +150,7 @@ async def delete_routing_rule(
     await db.delete(rule)
     await db.commit()
     # Audit log
-    await log_audit(db=db, user_id=user_id, action="delete", resource_type="routing_rule", resource_id=rule_id, instance_id=rule.instance_id)
-
-    background_tasks.add_task(reload_firewall, instance_id)
+    await log_audit(db=db, user_id=user_id, action="delete", resource_type="routing_rule", resource_id=rule_id, instance_id=instance_id)
 
 
 

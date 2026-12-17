@@ -62,6 +62,7 @@ import type {
 } from '../../types'
 import { DHCPSubnetType } from '../../types'
 import { cn, getErrMsg } from '../../lib/utils'
+import { parseUtc } from '../../lib/date'
 
 /* ------------------------------------------------------------------ */
 /*  Lookup tables                                                      */
@@ -572,7 +573,7 @@ export function DHCPServers() {
                 header: 'Expires',
                 render: (lease: DHCPLease) =>
                   lease.lease_end
-                    ? formatDistanceToNow(new Date(lease.lease_end), { addSuffix: true })
+                    ? formatDistanceToNow(parseUtc(lease.lease_end), { addSuffix: true })
                     : '—',
               },
             ]}
@@ -616,7 +617,9 @@ export function DHCPServers() {
           loading={createServerMutation.isPending}
           onSubmit={(payload) => {
             createServerMutation.mutate(payload, {
-              onSuccess: () => {
+              onSuccess: (created) => {
+                setSelectedServer(created)
+                setSelectedSubnet(null)
                 toast.success('DHCP server created')
                 setCreateServerOpen(false)
               },
@@ -636,7 +639,8 @@ export function DHCPServers() {
           loading={createSubnetMutation.isPending}
           onSubmit={(payload) => {
             createSubnetMutation.mutate(payload, {
-              onSuccess: () => {
+              onSuccess: (created) => {
+                setSelectedSubnet(created)
                 toast.success('Subnet created')
                 setCreateSubnetOpen(false)
               },

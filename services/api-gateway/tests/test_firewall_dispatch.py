@@ -8,9 +8,10 @@ Covers the plan todo 25 items that exercise ``utils/firewall_dispatch.py``,
   excluded, empty instance -> sane empty payload;
 - dispatch: ``apply_firewall_config`` pushes POST /firewall/apply to the
   firewall agent and audit-logs the outcome (success and failure);
-- endpoint wiring: /firewall/apply queues ``reload_firewall``; rule create
-  dispatches synchronously, keeps the DB row on agent failure (502) and
-  audit-logs the calling admin id (the todo 19 NameError regression);
+- endpoint wiring: /firewall/apply is synchronous — one push, 200
+  {"status": "ok", ...} on success, 502 with "Agent error:" when the agent
+  is unreachable, 404 for an unknown instance; rule/NAT/routing writes
+  persist and audit WITHOUT touching the agent (deploy is the only push);
 - routing: /routing/apply runs the real ``apply_firewall_config`` (502 on
   agent failure).
 """
@@ -25,7 +26,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 import routers.firewall as firewall_router
 import routers.routing as routing_router
-import shared.database as shared_database
 import utils.firewall_dispatch as dispatch_mod
 from main import app
 from shared.database import get_db
@@ -441,33 +441,13 @@ class TestApplyFirewallConfigDispatch:
         assert "agent down" in audit[0].new_value["detail"]
 
 
-class TestReloadFirewallEndpoint:
-    async def test_apply_endpoint_runs_reload_firewall(self, client: AsyncClient, admin_user, instance, monkeypatch):
-        """POST /firewall/apply queues reload_firewall, which delegates to
-        apply_firewall_config (patched here) through its own fresh session.
-        Proves the endpoint wiring, not just a noop."""
-        captured: list = []
-
-        async def _recorder(db, instance_id, user_id=None):
-            captured.append(instance_id)
-            return {"applied": True}
-
-        monkeypatch.setattr(firewall_router, "apply_firewall_config", _recorder)
-        # shared.database.AsyncSessionLocal is None until the app lifespan runs _ensure_engine(); point the background task at the test DB.
-        monkeypatch.setattr(shared_database, "AsyncSessionLocal", TestSessionLocal)
-
-        token = await _login(client)
-        response = await client.post(
-            f"/api/v1/firewall/apply/{instance.id}",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert response.status_code == 200
-        assert response.json() == {"status": "queued"}
-        assert captured == [instance.id]
-
-    async def test_create_rule_dispatches_and_audits_admin_id(
+class TestApplyEndpoint:
+    async def test_apply_endpoint_pushes_synchronously_and_returns_ok(
         self, client: AsyncClient, admin_user, instance, monkeypatch
     ):
+        """POST /firewall/apply runs apply_firewall_config synchronously on
+        the request session and returns the truthful ok body. Proves the
+        endpoint wiring, not just a noop."""
         captured: list = []
 
         async def _recorder(db, instance_id, user_id=None):
@@ -478,12 +458,77 @@ class TestReloadFirewallEndpoint:
 
         token = await _login(client)
         response = await client.post(
+            f"/api/v1/firewall/apply/{instance.id}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok", "instance_id": instance.id}
+        assert captured == [{"instance_id": instance.id, "user_id": admin_user.id}]
+
+    async def test_apply_endpoint_unreachable_returns_502_and_audits_failure(
+        self, client: AsyncClient, admin_user, instance, monkeypatch
+    ):
+        # Patch the real dispatch chain (dispatch_mod.agent_request), so the
+        # endpoint runs the genuine apply_firewall_config — including its
+        # failed-dispatch audit row — and only the agent call fails.
+        async def _unreachable(db, instance_id, method, path, json_data=None, **kwargs):
+            raise AgentConnectionError("agent down")
+
+        monkeypatch.setattr(dispatch_mod, "agent_request", _unreachable)
+
+        token = await _login(client)
+        response = await client.post(
+            f"/api/v1/firewall/apply/{instance.id}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 502
+        assert "Agent error" in response.json()["detail"]
+
+        # The failed push is audit-logged by apply_firewall_config.
+        async with TestSessionLocal() as session:
+            audit = (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.resource_type == "firewall_agent",
+                        AuditLog.action == "deploy",
+                    )
+                )
+            ).scalars().all()
+        assert len(audit) == 1
+        assert audit[0].new_value["status"] == "failed"
+        assert "agent down" in audit[0].new_value["detail"]
+
+    async def test_apply_endpoint_unknown_instance_returns_404(
+        self, client: AsyncClient, admin_user
+    ):
+        token = await _login(client)
+        response = await client.post(
+            "/api/v1/firewall/apply/999999",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 404
+        assert response.json()["detail"] == "Instance not found"
+
+    async def test_create_rule_persists_and_audits_without_dispatch(
+        self, client: AsyncClient, admin_user, instance, monkeypatch
+    ):
+        captured: list = []
+
+        async def _must_not_run(db, instance_id, user_id=None):
+            captured.append({"instance_id": instance_id, "user_id": user_id})
+            return {"applied": True}
+
+        monkeypatch.setattr(firewall_router, "apply_firewall_config", _must_not_run)
+
+        token = await _login(client)
+        response = await client.post(
             f"/api/v1/firewall/rules/{instance.id}",
             json={"name": "allow-ssh", "service_ports": "22"},
             headers={"Authorization": f"Bearer {token}"},
         )
         assert response.status_code == 201
-        assert captured == [{"instance_id": instance.id, "user_id": admin_user.id}]
+        # Writes never push; deploy (/firewall/apply) is the only push path.
+        assert captured == []
 
         # todo 19 NameError regression: log_audit must receive the calling
         # admin's id, not an undefined user_id.
@@ -500,13 +545,8 @@ class TestReloadFirewallEndpoint:
         assert audit[0].user_id == admin_user.id
 
     async def test_create_rule_response_is_serializable(
-        self, client: AsyncClient, admin_user, instance, monkeypatch
+        self, client: AsyncClient, admin_user, instance
     ):
-        async def _recorder(db, instance_id, user_id=None):
-            return {"applied": True}
-
-        monkeypatch.setattr(firewall_router, "apply_firewall_config", _recorder)
-
         token = await _login(client)
         response = await client.post(
             f"/api/v1/firewall/rules/{instance.id}",
@@ -516,7 +556,7 @@ class TestReloadFirewallEndpoint:
         assert response.status_code == 201
         assert response.json()["name"] == "serializable-rule"
 
-    async def test_create_rule_keeps_db_row_when_agent_unreachable(
+    async def test_create_rule_succeeds_when_agent_unreachable(
         self, client: AsyncClient, admin_user, instance, monkeypatch
     ):
         async def _unreachable(db, instance_id, user_id=None):
@@ -530,10 +570,9 @@ class TestReloadFirewallEndpoint:
             json={"name": "kept-rule", "service_ports": "443"},
             headers={"Authorization": f"Bearer {token}"},
         )
-        assert response.status_code == 502
-        assert "Agent error" in response.json()["detail"]
+        # Staged write: an unreachable agent must not affect the DB write.
+        assert response.status_code == 201
 
-        # Desired-state model: the row survives the failed dispatch.
         async with TestSessionLocal() as session:
             rule = (
                 await session.execute(
@@ -677,21 +716,21 @@ class TestFirewallRollbackPassthrough:
         }
 
 
-class TestFirewallMutationDispatch:
-    """Rule PATCH/DELETE/MOVE and NAT/routing create must push the desired
-    state to the firewall agent (POST /firewall/apply, service="firewall").
+class TestFirewallMutationStaging:
+    """Rule PATCH/DELETE/MOVE and NAT/routing create must persist and audit
+    WITHOUT touching the agent — deploy (/firewall/apply) is the only push
+    path.
 
-    Unlike the create-rule test (which patches ``firewall_router.apply_firewall_config``),
-    these tests patch ``dispatch_mod.agent_request`` — the real chain through
-    ``apply_firewall_config`` — so the assertions cover the actual path,
-    service and the post-mutation payload shape, not a mock-of-a-mock.
+    ``captured_agent_request`` patches ``dispatch_mod.agent_request`` — the
+    real dispatch chain — so an empty captured dict proves no dispatch
+    happened anywhere on the path.
     """
 
     @pytest.fixture
     def captured_agent_request(self, monkeypatch):
         captured: dict = {}
 
-        async def _recorder(db, instance_id, method, path, json_data=None, **kwargs):
+        async def _must_not_run(db, instance_id, method, path, json_data=None, **kwargs):
             captured.update(
                 instance_id=instance_id,
                 method=method,
@@ -701,10 +740,10 @@ class TestFirewallMutationDispatch:
             )
             return {"applied": True}
 
-        monkeypatch.setattr(dispatch_mod, "agent_request", _recorder)
+        monkeypatch.setattr(dispatch_mod, "agent_request", _must_not_run)
         return captured
 
-    async def test_update_rule_dispatches_firewall_apply(
+    async def test_update_rule_persists_without_dispatch_and_audits(
         self, client: AsyncClient, admin_user, instance, captured_agent_request
     ):
         rule = await _seed_rule(instance.id, name="old-name", source_type="any", dest_type="any", service_protocol="tcp", service_ports="22", action="accept")
@@ -720,16 +759,22 @@ class TestFirewallMutationDispatch:
         assert response.json()["name"] == "renamed-rule"
         assert response.json()["action"] == "drop"
 
-        captured = captured_agent_request
-        assert captured["method"] == "POST"
-        assert captured["path"] == "/firewall/apply"
-        assert captured["service"] == "firewall"
-        assert captured["instance_id"] == instance.id
-        rules = captured["json"]["rules"]
-        assert [r["name"] for r in rules] == ["renamed-rule"]
-        assert rules[0]["action"] == "drop"
+        # No agent push on a write.
+        assert captured_agent_request == {}
 
-    async def test_delete_rule_dispatches_firewall_apply_without_deleted_rule(
+        async with TestSessionLocal() as session:
+            audit = (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.resource_type == "firewall_rule",
+                        AuditLog.action == "update",
+                    )
+                )
+            ).scalars().all()
+        assert len(audit) == 1
+        assert audit[0].user_id == admin_user.id
+
+    async def test_delete_rule_persists_without_dispatch_and_audits(
         self, client: AsyncClient, admin_user, instance, captured_agent_request
     ):
         keep = await _seed_rule(instance.id, name="keep-rule", source_type="any", dest_type="any", service_protocol="tcp", service_ports="443")
@@ -743,20 +788,26 @@ class TestFirewallMutationDispatch:
 
         assert response.status_code == 204
 
-        captured = captured_agent_request
-        assert captured["method"] == "POST"
-        assert captured["path"] == "/firewall/apply"
-        assert captured["service"] == "firewall"
-        # The dispatch payload must reflect the deletion, not a stale snapshot.
-        assert [r["name"] for r in captured["json"]["rules"]] == ["keep-rule"]
+        # No agent push on a write.
+        assert captured_agent_request == {}
 
         async with TestSessionLocal() as session:
             remaining = (
                 await session.execute(select(FirewallRule).where(FirewallRule.id == keep.id))
             ).scalar_one_or_none()
+            audit = (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.resource_type == "firewall_rule",
+                        AuditLog.action == "delete",
+                    )
+                )
+            ).scalars().all()
         assert remaining is not None
+        assert len(audit) == 1
+        assert audit[0].user_id == admin_user.id
 
-    async def test_move_rule_dispatches_firewall_apply_with_reordered_payload(
+    async def test_move_rule_swaps_order_and_audits_without_dispatch(
         self, client: AsyncClient, admin_user, instance, captured_agent_request
     ):
         first = await _seed_rule(instance.id, name="first-rule", source_type="any", dest_type="any", service_protocol="tcp", order_index=10)
@@ -771,23 +822,65 @@ class TestFirewallMutationDispatch:
         assert response.status_code == 200
         assert response.json() == {"status": "moved", "direction": "down"}
 
-        captured = captured_agent_request
-        assert captured["method"] == "POST"
-        assert captured["path"] == "/firewall/apply"
-        assert captured["service"] == "firewall"
-        # The swap took effect: first-rule now sorts after second-rule.
-        assert [r["name"] for r in captured["json"]["rules"]] == [
-            "second-rule",
-            "first-rule",
-        ]
+        # No agent push on a write.
+        assert captured_agent_request == {}
 
-    async def test_nat_create_dispatches_firewall_apply(
-        self, client: AsyncClient, admin_user, instance, captured_agent_request, monkeypatch
+        # The swap took effect in the DB: first-rule now sorts after second-rule.
+        async with TestSessionLocal() as session:
+            ordered = (
+                await session.execute(
+                    select(FirewallRule)
+                    .where(FirewallRule.instance_id == instance.id)
+                    .order_by(FirewallRule.order_index)
+                )
+            ).scalars().all()
+            audit = (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.resource_type == "firewall_rule",
+                        AuditLog.action == "update",
+                    )
+                )
+            ).scalars().all()
+        assert [r.name for r in ordered] == ["second-rule", "first-rule"]
+        assert len(audit) == 1
+        assert audit[0].user_id == admin_user.id
+        assert audit[0].old_value == {"order_index": 10}
+        assert audit[0].new_value == {"order_index": 20}
+
+    async def test_move_rule_rejects_unknown_direction(
+        self, client: AsyncClient, admin_user, instance, captured_agent_request
     ):
-        # NAT create dispatches via BackgroundTasks → reload_firewall, which
-        # opens its own session from shared.database.AsyncSessionLocal.
-        monkeypatch.setattr(shared_database, "AsyncSessionLocal", TestSessionLocal)
+        first = await _seed_rule(instance.id, name="first-rule", source_type="any", dest_type="any", service_protocol="tcp", order_index=10)
+        await _seed_rule(instance.id, name="second-rule", source_type="any", dest_type="any", service_protocol="tcp", order_index=20)
 
+        token = await _login(client)
+        response = await client.post(
+            f"/api/v1/firewall/rules/{first.id}/move?direction=top",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        assert response.status_code == 422
+        assert "direction must be 'up' or 'down'" in response.json()["detail"]
+
+        # Rejected before any state change: no push, no audit, no reorder.
+        assert captured_agent_request == {}
+        async with TestSessionLocal() as session:
+            unchanged = await session.get(FirewallRule, first.id)
+            audit = (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.resource_type == "firewall_rule",
+                        AuditLog.action == "update",
+                    )
+                )
+            ).scalars().all()
+        assert unchanged.order_index == 10
+        assert audit == []
+
+    async def test_nat_create_persists_without_dispatch_and_audits(
+        self, client: AsyncClient, admin_user, instance, captured_agent_request
+    ):
         token = await _login(client)
         response = await client.post(
             f"/api/v1/firewall/nat/{instance.id}",
@@ -803,20 +896,25 @@ class TestFirewallMutationDispatch:
         assert response.status_code == 201
         assert response.json()["name"] == "docker-snat"
 
-        captured = captured_agent_request
-        assert captured["method"] == "POST"
-        assert captured["path"] == "/firewall/apply"
-        assert captured["service"] == "firewall"
-        assert captured["instance_id"] == instance.id
-        assert [n["name"] for n in captured["json"]["nat_rules"]] == ["docker-snat"]
-        assert captured["json"]["nat_rules"][0]["type"] == "masquerade"
+        # No agent push on a write.
+        assert captured_agent_request == {}
 
-    async def test_routing_create_dispatches_firewall_apply(
-        self, client: AsyncClient, admin_user, instance, captured_agent_request, monkeypatch
+        async with TestSessionLocal() as session:
+            audit = (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.resource_type == "nat_rule",
+                        AuditLog.action == "create",
+                    )
+                )
+            ).scalars().all()
+        assert len(audit) == 1
+        assert audit[0].user_id == admin_user.id
+        assert audit[0].instance_id == instance.id
+
+    async def test_firewall_router_routing_create_persists_without_dispatch_and_audits(
+        self, client: AsyncClient, admin_user, instance, captured_agent_request
     ):
-        # Routing create dispatches via the same BackgroundTasks path as NAT.
-        monkeypatch.setattr(shared_database, "AsyncSessionLocal", TestSessionLocal)
-
         token = await _login(client)
         response = await client.post(
             f"/api/v1/firewall/routing/{instance.id}",
@@ -833,12 +931,21 @@ class TestFirewallMutationDispatch:
         assert response.status_code == 201
         assert response.json()["name"] == "wg-policy"
 
-        captured = captured_agent_request
-        assert captured["method"] == "POST"
-        assert captured["path"] == "/firewall/apply"
-        assert captured["service"] == "firewall"
-        assert captured["instance_id"] == instance.id
-        assert [r["name"] for r in captured["json"]["routing_rules"]] == ["wg-policy"]
+        # No agent push on a write.
+        assert captured_agent_request == {}
+
+        async with TestSessionLocal() as session:
+            audit = (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.resource_type == "routing_rule",
+                        AuditLog.action == "create",
+                    )
+                )
+            ).scalars().all()
+        assert len(audit) == 1
+        assert audit[0].user_id == admin_user.id
+        assert audit[0].instance_id == instance.id
 
 
 class TestNatRuleSchemaInjectionGuard:

@@ -19,9 +19,11 @@ import {
   toast,
 } from '../components/ui'
 import { UserCreateForm } from '../components/forms/UserCreateForm'
+import { useAuthStore } from '../stores/auth'
 import type { User, UserCreate, UserUpdate } from '../types'
 import { formatDistanceToNow } from 'date-fns'
 import { getErrMsg } from '../lib/utils'
+import { parseUtc } from '../lib/date'
 
 export function Users() {
   const { data: users, isLoading, isError, refetch } = useUsers()
@@ -29,6 +31,7 @@ export function Users() {
   const createMutation = useCreateUser()
   const updateMutation = useUpdateUser()
   const deleteMutation = useDeleteUser()
+  const currentUser = useAuthStore((s) => s.user)
 
   const [showCreate, setShowCreate] = useState(false)
   const [editTarget, setEditTarget] = useState<User | null>(null)
@@ -55,17 +58,25 @@ export function Users() {
 
   /* ── Create ── */
   const handleCreate = async (data: UserCreate | UserUpdate) => {
-    await createMutation.mutateAsync(data as UserCreate)
-    toast.success('User created')
-    setShowCreate(false)
+    try {
+      await createMutation.mutateAsync(data as UserCreate)
+      toast.success('User created')
+      setShowCreate(false)
+    } catch (e) {
+      toast.error(getErrMsg(e))
+    }
   }
 
   /* ── Edit ── */
   const handleUpdate = async (data: UserUpdate) => {
     if (editTarget) {
-      await updateMutation.mutateAsync({ id: editTarget.id, ...data })
-      toast.success('User updated')
-      setEditTarget(null)
+      try {
+        await updateMutation.mutateAsync({ id: editTarget.id, ...data })
+        toast.success('User updated')
+        setEditTarget(null)
+      } catch (e) {
+        toast.error(getErrMsg(e))
+      }
     }
   }
 
@@ -113,6 +124,8 @@ export function Users() {
         <Switch
           checked={user.is_active}
           onCheckedChange={() => setToggleTarget(user)}
+          disabled={user.id === currentUser?.id}
+          title="You cannot deactivate your own account"
           aria-label={`Toggle active for ${user.username}`}
         />
       ),
@@ -123,7 +136,7 @@ export function Users() {
       render: (user: User) => (
         <span className="text-sm text-on-surface-muted">
           {user.last_login
-            ? formatDistanceToNow(new Date(user.last_login), { addSuffix: true })
+            ? formatDistanceToNow(parseUtc(user.last_login), { addSuffix: true })
             : 'Never'}
         </span>
       ),
@@ -205,6 +218,7 @@ export function Users() {
             onSubmit={handleUpdate}
             onCancel={() => setEditTarget(null)}
             loading={updateMutation.isPending}
+            lockActive={editTarget?.id === currentUser?.id}
             isEdit
           />
         )}

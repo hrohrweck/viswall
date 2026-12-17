@@ -4,11 +4,27 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
 import userEvent from '@testing-library/user-event'
+import { toast } from 'sonner'
 import { Settings } from '../pages/Settings'
 import { useAuthStore } from '../stores/auth'
 import { useThemeStore } from '../stores/theme'
 import { adminUser, auditorUser } from './msw/fixtures'
 import { server } from './msw/node'
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+    loading: vi.fn(),
+    dismiss: vi.fn(),
+    message: vi.fn(),
+    promise: vi.fn(),
+    custom: vi.fn(),
+  },
+  Toaster: () => null,
+}))
 
 /* -------------------------------------------------------------------------- */
 /*  Helpers                                                                    */
@@ -69,6 +85,8 @@ describe('Settings page', () => {
     localStorage.clear()
     useAuthStore.setState({ token: 'tok', user: adminUser })
     useThemeStore.setState({ theme: 'system' })
+    vi.mocked(toast.success).mockClear()
+    vi.mocked(toast.error).mockClear()
   })
 
   /* ---- 1. Sub-nav switches sections -------------------------------------- */
@@ -169,9 +187,75 @@ describe('Settings page', () => {
       expect(postReceived).toBe(true)
     })
 
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith('Settings saved')
+    })
+
     // No "Saved!" / "Configuration saved!" span in DOM
     expect(screen.queryByText(/saved!/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/configuration saved/i)).not.toBeInTheDocument()
+  })
+
+  /* ---- 4b. LDAP save server error surfaces via toast -------------------- */
+
+  it('LDAP save failure shows the server error message in a toast', async () => {
+    server.use(
+      http.get('/api/v1/auth/ldap-config', () =>
+        HttpResponse.json(ldapFixture),
+      ),
+      http.post('/api/v1/auth/ldap-config', () =>
+        HttpResponse.json({ detail: 'LDAP bind failed: invalid credentials' }, { status: 500 }),
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderSettings()
+
+    await waitForLoaded()
+    await user.click(navButton('Authentication'))
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('ldaps://ad.example.com:636')).toBeInTheDocument()
+    })
+
+    await user.click(screen.getByRole('button', { name: /save/i }))
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('LDAP bind failed: invalid credentials')
+    })
+    expect(toast.success).not.toHaveBeenCalledWith('Settings saved')
+  })
+
+  /* ---- 4c. LDAP delete server error surfaces via toast ------------------ */
+
+  it('LDAP delete failure shows the server error message in a toast', async () => {
+    server.use(
+      http.get('/api/v1/auth/ldap-config', () =>
+        HttpResponse.json(ldapFixture),
+      ),
+      http.delete('/api/v1/auth/ldap-config', () =>
+        HttpResponse.json({ detail: 'Cannot remove LDAP config: in use' }, { status: 500 }),
+      ),
+    )
+
+    const user = userEvent.setup()
+    renderSettings()
+
+    await waitForLoaded()
+    await user.click(navButton('Authentication'))
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('ldaps://ad.example.com:636')).toBeInTheDocument()
+    })
+
+    await user.click(screen.getByRole('button', { name: /remove configuration/i }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: /remove/i }))
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Cannot remove LDAP config: in use')
+    })
+    expect(toast.success).not.toHaveBeenCalledWith('LDAP configuration removed')
   })
 
   /* ---- 5. Remove → ConfirmDialog, confirm() never called ---------------- */

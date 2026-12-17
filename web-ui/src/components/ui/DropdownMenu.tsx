@@ -7,13 +7,17 @@ import { cn } from '../../lib/utils'
 interface TriggerProps {
   label?: string
   className?: string
+  onClick?: ComponentProps<'button'>['onClick']
+  onKeyDown?: ComponentProps<'button'>['onKeyDown']
 }
 
-function Trigger({ label = 'Actions', className }: TriggerProps) {
+function Trigger({ label = 'Actions', className, onClick, onKeyDown }: TriggerProps) {
   return (
     <DropdownMenuPrimitive.Trigger asChild>
       <button
         aria-label={label}
+        onClick={onClick}
+        onKeyDown={onKeyDown}
         className={cn(
           'inline-flex items-center justify-center w-9 h-9 rounded-lg',
           'text-on-surface-muted hover:text-on-surface hover:bg-surface-elevated',

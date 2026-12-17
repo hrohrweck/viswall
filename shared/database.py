@@ -41,7 +41,12 @@ async def get_db():
             await session.close()
 
 async def init_db():
-    """Initialize database by running Alembic migrations."""
+    """Initialize database by running Alembic migrations.
+
+    Runs the same advisory-locked Alembic upgrade as the container
+    entrypoint and is a no-op once the schema is at head (kept as an
+    in-process safety net).
+    """
     _ensure_engine()
     from alembic.config import Config
     from alembic import command

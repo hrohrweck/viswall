@@ -468,6 +468,15 @@ async def create_user(
     
     db.add(user)
     await db.commit()
+    await log_audit(
+        db=db,
+        user_id=admin_id,
+        action="create",
+        resource_type="mail_user",
+        resource_id=str(user.id),
+        instance_id=domain.instance_id,
+        new_value={"username": user.username},
+    )
     await db.refresh(user)
     
     # Create maildir
@@ -517,19 +526,52 @@ async def update_user(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     
+    result = await db.execute(
+        select(MailDomain).where(MailDomain.id == user.domain_id)
+    )
+    domain = result.scalar_one_or_none()
+
+    old_audit = {
+        "username": user.username,
+        "full_name": user.full_name,
+        "quota_bytes": user.quota_bytes,
+        "enabled": user.enabled,
+    }
+
     update_data = data.model_dump(exclude_unset=True)
     
     # Handle password specially
+    password_changed = False
     if "password" in update_data:
         password = update_data.pop("password")
         if password:
             user.password_hash = get_password_hash(password)
+            password_changed = True
     
     for field, value in update_data.items():
         setattr(user, field, value)
     
+    new_audit = {
+        "username": user.username,
+        "full_name": user.full_name,
+        "quota_bytes": user.quota_bytes,
+        "enabled": user.enabled,
+    }
+    if password_changed:
+        new_audit["password_changed"] = True
+
     user.updated_at = datetime.utcnow()
     await db.commit()
+    await log_audit(
+        db=db,
+        user_id=admin_id,
+        action="update",
+        resource_type="mail_user",
+        resource_id=str(user.id),
+        instance_id=domain.instance_id if domain else None,
+        old_value=old_audit,
+        new_value=new_audit,
+    )
     await db.refresh(user)
     
     return MailUserResponse.model_validate(user)
@@ -549,8 +591,24 @@ async def delete_user(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     
+    result = await db.execute(
+        select(MailDomain).where(MailDomain.id == user.domain_id)
+    )
+    domain = result.scalar_one_or_none()
+
     await db.delete(user)
-    await db.commit()
+    # Audit row written in the same transaction as the delete: log_audit
+    # commits, so the delete and the audit entry persist together or not
+    # at all.
+    await log_audit(
+        db=db,
+        user_id=admin_id,
+        action="delete",
+        resource_type="mail_user",
+        resource_id=str(user.id),
+        instance_id=domain.instance_id,
+        old_value={"username": user.username},
+    )
     
     return None
 

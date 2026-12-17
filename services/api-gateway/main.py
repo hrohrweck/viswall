@@ -3,11 +3,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from contextlib import asynccontextmanager
 import asyncio
+import logging
 import os
 import time
 
 from routers import auth, instances, users, firewall, mail, metrics, routing, audit, vpn, firewall_simulation, assistant, groupware, llm_admin, dns, dhcp, network
+from bootstrap import bootstrap_first_admin
 from shared.database import init_db, get_db
+import shared.database
 from shared.models import Base
 from metrics_collector import start_metrics_collector
 
@@ -31,11 +34,21 @@ except ImportError:
 
 token_auth = HTTPBearer()
 
+logger = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
     await init_db()
+    # AsyncSessionLocal is created lazily inside init_db(), so it must be read
+    # off the module at call time; importing it by value would bind None and
+    # silently disable the bootstrap.
+    try:
+        async with shared.database.AsyncSessionLocal() as db:
+            await bootstrap_first_admin(db)
+    except Exception:
+        logger.exception("first-admin bootstrap failed")
     collector_task = start_metrics_collector()
     yield
     # Shutdown

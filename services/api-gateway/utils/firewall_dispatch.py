@@ -2,8 +2,8 @@
 
 Single source of truth for the gateway -> agent payload contracts consumed by
 the firewall-service agent (``POST /firewall/apply``, plan todo 8) and the
-vpn-service agent (``POST /vpn/apply``, plan todo 16). No router imports this
-module yet; todos 19/20/24 wire it into the routers.
+vpn-service agent (``POST /vpn/apply``, plan todo 16). The routers import this
+module to build apply payloads.
 
 Payload schema (``json_data`` of ``POST /firewall/apply``)
 -----------------------------------------------------------
@@ -128,10 +128,9 @@ Unlike dns_dispatch there is no single status column spanning all firewall
 tables, so ``apply_firewall_config`` does not write any state back to the DB;
 the database stays the desired-state store and the audit log records the
 dispatch outcome. The DB keeps rows the agent could not apply (desired-state
-model), the background-task wrapper only logs the failure.
+model).
 """
 
-import logging
 from typing import Any, Dict, List
 
 # allow: SIZE_OK - the plan mandates exactly ONE file for these payload
@@ -144,7 +143,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from shared.database import AsyncSessionLocal
 from shared.models import (
     FirewallRule,
     NATRule,
@@ -154,8 +152,6 @@ from shared.models import (
     VPNServer,
 )
 from utils.agent_client import AgentClientError, agent_request, log_agent_dispatch
-
-logger = logging.getLogger(__name__)
 
 FIREWALL_AGENT_SERVICE = "firewall"
 VPN_AGENT_SERVICE = "vpn"
@@ -461,21 +457,3 @@ async def apply_vpn_config(
         action="deploy", path="/vpn/apply", ok=True, user_id=user_id,
     )
     return result
-
-
-async def apply_firewall_config_task(instance_id: int) -> None:
-    """Background-task wrapper: own session, failures logged not raised.
-
-    Follows the dns_dispatch background pattern: the DB keeps the desired
-    state and the agent converges when reachable; a failed dispatch is
-    logged (and audit-logged by apply_firewall_config) without raising into
-    FastAPI's BackgroundTasks runner.
-    """
-    async with AsyncSessionLocal() as db:
-        try:
-            await apply_firewall_config(db, instance_id)
-        except AgentClientError as exc:
-            logger.error(
-                "Failed to apply firewall config on instance %s: %s",
-                instance_id, exc,
-            )

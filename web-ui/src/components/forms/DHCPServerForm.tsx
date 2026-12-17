@@ -2,7 +2,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Button, Checkbox, Field, Input, Select } from '../ui'
-import { anyIpOrCidr, hostname } from '../../lib/validation'
+import { anyIpOrCidr, serviceName } from '../../lib/validation'
 import { DHCPHAMode } from '../../types'
 import type { DHCPServerCreate } from '../../types'
 
@@ -13,7 +13,7 @@ interface DHCPServerFormProps {
 
 const schema = z
   .object({
-    name: hostname,
+    name: serviceName,
     dhcpv4_enabled: z.boolean(),
     dhcpv6_enabled: z.boolean(),
     ha_enabled: z.boolean(),

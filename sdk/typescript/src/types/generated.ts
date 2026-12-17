@@ -161,7 +161,8 @@ export interface paths {
   "/api/v1/firewall/apply/{instance_id}": {
     /**
      * Apply Firewall
-     * @description Apply firewall configuration to instance
+     * @description Deploy the instance's desired firewall state (rules, NAT, policy
+     * routing) to its agent. Synchronous.
      */
     post: operations["apply_firewall_api_v1_firewall_apply__instance_id__post"];
   };
@@ -5074,6 +5075,8 @@ export interface components {
       /** Instance Id */
       instance_id: number;
       status: components["schemas"]["VPNStatus"];
+      /** Started At */
+      started_at?: string | null;
       /** Config */
       config: Record<string, never>;
       /** Connected Clients */
@@ -5216,6 +5219,8 @@ export interface components {
       /** Instance Id */
       instance_id: number;
       status: components["schemas"]["VPNStatus"];
+      /** Started At */
+      started_at?: string | null;
       /** Config */
       config: Record<string, never>;
       /** Connected Clients */
@@ -5955,7 +5960,8 @@ export interface operations {
   };
   /**
    * Apply Firewall
-   * @description Apply firewall configuration to instance
+   * @description Deploy the instance's desired firewall state (rules, NAT, policy
+   * routing) to its agent. Synchronous.
    */
   apply_firewall_api_v1_firewall_apply__instance_id__post: {
     parameters: {

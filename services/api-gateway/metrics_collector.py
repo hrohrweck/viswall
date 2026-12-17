@@ -409,7 +409,13 @@ async def _apply_vpn_traffic(db: AsyncSession, instance: Instance) -> bool:
         return False
     row.bytes_received += delta_rx
     row.bytes_sent += delta_tx
-    row.status = "running" if stats["up"] else "stopped"
+    now_up = bool(stats["up"])
+    row.status = "running" if now_up else "stopped"
+    if now_up:
+        if row.started_at is None:
+            row.started_at = datetime.utcnow()
+    else:
+        row.started_at = None
     return True
 
 

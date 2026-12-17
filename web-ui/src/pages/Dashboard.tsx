@@ -27,6 +27,7 @@ import {
   Skeleton,
 } from '../components/ui'
 import type { Column } from '../components/ui/DataTable'
+import { parseUtc } from '../lib/date'
 import type { Instance } from '../types'
 import { useQueryClient } from '@tanstack/react-query'
 import { cn } from '../lib/utils'
@@ -79,7 +80,7 @@ const healthColumns: Column<Instance>[] = [
     header: 'Last seen',
     render: (row) =>
       row.last_seen ? (
-        formatDistanceToNow(new Date(row.last_seen), { addSuffix: true })
+        formatDistanceToNow(parseUtc(row.last_seen), { addSuffix: true })
       ) : (
         <span className="text-on-surface-muted">Never</span>
       ),
@@ -273,7 +274,7 @@ export function Dashboard() {
                         </p>
                       </div>
                       <span className="text-xs text-on-surface-muted whitespace-nowrap">
-                        {formatDistanceToNow(new Date(log.timestamp), {
+                        {formatDistanceToNow(parseUtc(log.timestamp), {
                           addSuffix: true,
                         })}
                       </span>

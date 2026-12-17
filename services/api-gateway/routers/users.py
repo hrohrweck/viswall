@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
 
+from shared.audit_logger import log_audit
 from shared.database import get_db
 from shared.models import User
 from shared.schemas import UserCreate, UserUpdate, UserResponse, UserPasswordChange
@@ -53,7 +54,14 @@ async def create_user(
     db.add(user)
     await db.commit()
     # Audit log
-    await log_audit(db=db, user_id=user_id, action="create", resource_type="user", resource_id=user.id)
+    await log_audit(
+        db=db,
+        user_id=admin_id,
+        action="create",
+        resource_type="user",
+        resource_id=str(user.id),
+        new_value={"username": user.username, "role": user.role},
+    )
 
     await db.refresh(user)
     
@@ -83,22 +91,73 @@ async def update_user(
     db: AsyncSession = Depends(get_db)
 ):
     """Update user"""
-    from sqlalchemy import select
+    from sqlalchemy import func, select
     result = await db.execute(select(User).where(User.id == target_user_id))
     user = result.scalar_one_or_none()
     
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     
-    update_data = data.model_dump(exclude_unset=True)
-    for field, value in update_data.items():
+    changes = data.model_dump(exclude_unset=True)
+
+    # Guard: an admin must not deactivate their own account.
+    if (
+        target_user_id == admin_id
+        and "is_active" in changes
+        and changes["is_active"] is not True
+    ):
+        raise HTTPException(status_code=400, detail="You cannot deactivate your own account")
+
+    # Guard: never deactivate or demote the last active superadmin.
+    new_role = changes.get("role")
+    if new_role is not None:
+        new_role = getattr(new_role, "value", new_role)
+    removes_superadmin = (
+        ("is_active" in changes and changes["is_active"] is not True)
+        or ("role" in changes and new_role != "superadmin")
+    )
+    if user.role == "superadmin" and user.is_active and removes_superadmin:
+        result = await db.execute(
+            select(func.count())
+            .select_from(User)
+            .where(
+                User.role == "superadmin",
+                User.is_active.is_(True),
+                User.id != target_user_id,
+            )
+        )
+        if result.scalar_one() == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot deactivate or demote the last active superadmin",
+            )
+
+    old_audit = {}
+    new_audit = {}
+    for field in ("role", "is_active"):
+        if field in changes:
+            old_audit[field] = getattr(user, field)
+            value = changes[field]
+            if field == "role" and value is not None:
+                value = getattr(value, "value", value)
+            new_audit[field] = value
+
+    for field, value in changes.items():
         if field == "role" and value:
             value = value.value
         setattr(user, field, value)
     
     await db.commit()
     # Audit log
-    await log_audit(db=db, user_id=user_id, action="update", resource_type="user", resource_id=str(data.id))
+    await log_audit(
+        db=db,
+        user_id=admin_id,
+        action="update",
+        resource_type="user",
+        resource_id=str(target_user_id),
+        old_value=old_audit,
+        new_value=new_audit,
+    )
 
     await db.refresh(user)
     
@@ -111,17 +170,50 @@ async def delete_user(
     db: AsyncSession = Depends(get_db)
 ):
     """Delete user"""
-    from sqlalchemy import select
+    from sqlalchemy import func, select
     result = await db.execute(select(User).where(User.id == target_user_id))
     user = result.scalar_one_or_none()
     
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     
+    # Guard: an admin must not delete their own account.
+    if target_user_id == admin_id:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account")
+
+    # Guard: never delete the last active superadmin.
+    if user.role == "superadmin" and user.is_active:
+        result = await db.execute(
+            select(func.count())
+            .select_from(User)
+            .where(
+                User.role == "superadmin",
+                User.is_active.is_(True),
+                User.id != target_user_id,
+            )
+        )
+        if result.scalar_one() == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot delete the last active superadmin",
+            )
+
+    snapshot = {
+        "username": user.username,
+        "email": user.email,
+        "role": user.role,
+    }
+
     await db.delete(user)
-    await db.commit()
-    # Audit log
-    await log_audit(db=db, user_id=user_id, action="delete", resource_type="user", resource_id=str(user_id))
+    # Audit log (log_audit commits, so delete and audit row persist together)
+    await log_audit(
+        db=db,
+        user_id=admin_id,
+        action="delete",
+        resource_type="user",
+        resource_id=str(target_user_id),
+        old_value=snapshot,
+    )
 
     
     return None

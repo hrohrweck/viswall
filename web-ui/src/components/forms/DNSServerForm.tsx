@@ -2,7 +2,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Field, Input, Checkbox, Button } from '../ui'
-import { hostname, ipList } from '../../lib/validation'
+import { ipList, nonEmptyName } from '../../lib/validation'
 import type { DNSServerCreate } from '../../types'
 
 interface DNSServerFormProps {
@@ -11,7 +11,7 @@ interface DNSServerFormProps {
 }
 
 const schema = z.object({
-  name: hostname,
+  name: nonEmptyName,
   is_recursive: z.boolean(),
   is_authoritative: z.boolean(),
   forwarders: ipList,
