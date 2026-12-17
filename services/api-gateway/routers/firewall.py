@@ -38,7 +38,7 @@ from shared.schemas import (
 from shared.security import require_auth, require_admin
 from shared.audit_logger import log_audit
 from utils.agent_client import agent_request, AgentClientError, log_agent_dispatch
-from utils.firewall_dispatch import apply_firewall_config
+from utils.firewall_dispatch import FIREWALL_AGENT_SERVICE, apply_firewall_config
 
 router = APIRouter()
 
@@ -826,6 +826,7 @@ async def apply_qos_policy(instance_id: int, policy_id: int):
                     "upload_kbps": policy.upload_kbps,
                     "classes": classes,
                 },
+                service=FIREWALL_AGENT_SERVICE,
             )
         except AgentClientError as e:
             import logging
@@ -844,6 +845,7 @@ async def clear_qos_on_interface(instance_id: int, interface_name: str):
                 method="POST",
                 path="/qos/clear",
                 json_data={"interface": interface_name},
+                service=FIREWALL_AGENT_SERVICE,
             )
         except AgentClientError as e:
             import logging
@@ -871,6 +873,7 @@ async def fetch_qos_stats_from_agent(instance_id: int, interface_name: str) -> d
                 instance_id=instance_id,
                 method="GET",
                 path=f"/qos/stats/{interface_name}",
+                service=FIREWALL_AGENT_SERVICE,
             )
         except AgentClientError:
             return {"queues": [], "raw": None}
@@ -919,6 +922,7 @@ async def block_ip(
             method="POST",
             path="/block",
             json_data={"ip": ip, "reason": reason, "timeout": duration or "1h"},
+            service=FIREWALL_AGENT_SERVICE,
         )
         await log_agent_dispatch(
             db, instance_id=instance_id, resource_type="firewall_agent",
@@ -950,6 +954,7 @@ async def unblock_ip(
             method="POST",
             path="/unblock",
             json_data={"ip": ip},
+            service=FIREWALL_AGENT_SERVICE,
         )
         await log_agent_dispatch(
             db, instance_id=instance_id, resource_type="firewall_agent",
@@ -975,6 +980,7 @@ async def get_firewall_stats(instance_id: int, user_id: int = Depends(require_au
             instance_id=instance_id,
             method="GET",
             path="/stats",
+            service=FIREWALL_AGENT_SERVICE,
         )
         return result
     except AgentClientError:

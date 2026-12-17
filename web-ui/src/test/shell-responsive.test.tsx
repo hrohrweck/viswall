@@ -155,7 +155,7 @@ describe('Shell responsive', () => {
     expect(hamburger.className).toContain('lg:hidden')
   })
 
-  it('main content area is fluid: flex-1 w-full and no max-width cap', () => {
+  it('main content area is fluid: flex-1 w-full min-w-0 and no max-width cap', () => {
     stubMatchMedia(true)
     seedStores()
     renderLayout()
@@ -164,6 +164,7 @@ describe('Shell responsive', () => {
     expect(main).toBeTruthy()
     expect(main!.className).toContain('flex-1')
     expect(main!.className).toContain('w-full')
+    expect(main!.className).toContain('min-w-0')
     expect(main!.className).not.toMatch(/max-w-/)
   })
 })

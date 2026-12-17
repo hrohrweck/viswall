@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { Plus, Globe, ArrowRightLeft, Info } from 'lucide-react'
+import { Plus, Globe, ArrowRightLeft, Info, Upload } from 'lucide-react'
 import { useInstanceStore } from '../stores/instance'
-import { useNATRules, useCreateNATRule } from '../hooks/useApi'
+import { useNATRules, useCreateNATRule, useDeployFirewall } from '../hooks/useApi'
 import {
   Badge,
   Button,
@@ -28,6 +28,7 @@ export function NatRules() {
   const { selectedInstanceId } = useInstanceStore()
   const { data: rules, isLoading, isError, refetch } = useNATRules(selectedInstanceId || 0)
   const createMutation = useCreateNATRule(selectedInstanceId || 0)
+  const deployMutation = useDeployFirewall(selectedInstanceId || 0)
 
   const [showCreate, setShowCreate] = useState(false)
 
@@ -37,6 +38,13 @@ export function NatRules() {
         toast.success('NAT rule created')
         setShowCreate(false)
       },
+      onError: (e) => toast.error(getErrMsg(e)),
+    })
+  }
+
+  const handleDeploy = () => {
+    deployMutation.mutate(undefined, {
+      onSuccess: () => toast.success('Firewall rules deployed'),
       onError: (e) => toast.error(getErrMsg(e)),
     })
   }
@@ -127,12 +135,28 @@ export function NatRules() {
       <PageHeader
         title="NAT Rules"
         description="Manage source and destination NAT rules"
+        secondaryActions={[
+          <Button
+            key="deploy"
+            variant="secondary"
+            icon={Upload}
+            onClick={handleDeploy}
+            disabled={deployMutation.isPending}
+          >
+            {deployMutation.isPending ? 'Deploying…' : 'Deploy firewall'}
+          </Button>,
+        ]}
         primaryAction={
           <Button icon={Plus} onClick={() => setShowCreate(true)}>
             Add NAT Rule
           </Button>
         }
       />
+
+      <div className="mt-6 flex items-start gap-3 rounded-card border border-border bg-info-subtle px-4 py-3 text-sm text-on-surface">
+        <Info className="h-5 w-5 shrink-0 text-info" aria-hidden="true" />
+        <p>Docker owns NAT on this host; viswall NAT rules are optional and currently unused. Rules you create here are staged until you deploy the firewall.</p>
+      </div>
 
       <div className="mt-6">
         <DataTable

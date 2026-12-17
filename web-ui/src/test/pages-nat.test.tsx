@@ -143,3 +143,53 @@ describe('NatRules create form', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 })
+
+describe('NatRules deploy notice', () => {
+  it('renders the Docker-owns-NAT info note', async () => {
+    render(<NatRules />, { wrapper: createWrapper() })
+
+    expect(
+      await screen.findByText(
+        'Docker owns NAT on this host; viswall NAT rules are optional and currently unused. Rules you create here are staged until you deploy the firewall.',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('Deploy firewall POSTs /api/v1/firewall/apply/1', async () => {
+    let postUrl = ''
+    server.use(
+      http.post('/api/v1/firewall/apply/:instanceId', ({ request }) => {
+        postUrl = new URL(request.url).pathname
+        return HttpResponse.json({ status: 'ok' })
+      }),
+    )
+
+    render(<NatRules />, { wrapper: createWrapper() })
+    await screen.findByText(natRules[0].name)
+    await userEvent.click(screen.getByRole('button', { name: /deploy firewall/i }))
+
+    await waitFor(() => {
+      expect(postUrl).toBe('/api/v1/firewall/apply/1')
+    })
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith('Firewall rules deployed')
+    })
+  })
+
+  it('Deploy firewall 502 surfaces the server message via toast', async () => {
+    server.use(
+      http.post('/api/v1/firewall/apply/:instanceId', () =>
+        HttpResponse.json({ detail: 'Agent error: x' }, { status: 502 }),
+      ),
+    )
+
+    render(<NatRules />, { wrapper: createWrapper() })
+    await screen.findByText(natRules[0].name)
+    await userEvent.click(screen.getByRole('button', { name: /deploy firewall/i }))
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Agent error: x')
+    })
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+})

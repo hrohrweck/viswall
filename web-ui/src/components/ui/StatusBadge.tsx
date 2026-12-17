@@ -68,16 +68,23 @@ const statusVariants: Record<string, BadgeVariant> = {
   inactive: 'neutral',
   stopped: 'neutral',
   offline: 'neutral',
+  unreachable: 'warning',
+  'not-configured': 'neutral',
   error: 'danger',
   maintenance: 'warning',
   restarting: 'warning',
+}
+
+const statusLabels: Record<string, string> = {
+  unreachable: 'Unreachable',
+  'not-configured': 'Not configured',
 }
 
 export function StatusBadge({ status }: { status: string }) {
   const variant = statusVariants[status] ?? 'neutral'
   return (
     <Badge variant={variant} icon={variantIcon[variant]}>
-      <span className="capitalize">{status}</span>
+      <span className="capitalize">{statusLabels[status] ?? status}</span>
     </Badge>
   )
 }

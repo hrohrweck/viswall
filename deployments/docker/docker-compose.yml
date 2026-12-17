@@ -256,6 +256,13 @@ services:
       AGENT_HOST: "0.0.0.0"
     volumes:
       - ${FW_STATE_DIR:-/var/lib/viswall-firewall}:/var/lib/viswall-firewall
+      # rw bind-mount of the host boot snapshot — a successful Deploy writes
+      # the rendered `table inet viswall` ruleset here in place, and
+      # viswall-firewall-persist.service loads it at boot. The host file must
+      # exist before this container starts (docker would create a directory
+      # at a missing single-file bind source, and the agent's open("w") would
+      # then fail).
+      - /etc/nftables.conf:/etc/nftables.conf
     restart: unless-stopped
     depends_on:
       - api-gateway

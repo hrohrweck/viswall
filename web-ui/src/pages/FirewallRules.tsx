@@ -38,7 +38,7 @@ import { FirewallRuleForm } from '../components/forms/FirewallRuleForm'
 import { toast } from '../components/ui/Toaster'
 import { getErrMsg } from '../lib/utils'
 import { parseUtc } from '../lib/date'
-import type { FirewallRule, FirewallRuleCreate, FirewallRuleUpdate } from '../types'
+import type { FirewallRule, FirewallRuleCreate, FirewallRuleUpdate, Instance } from '../types'
 import { FirewallAction } from '../types'
 import * as Dialog from '@radix-ui/react-dialog'
 import { cn } from '../lib/utils'
@@ -51,6 +51,20 @@ const actionBadge: Record<string, 'success' | 'danger' | 'warning'> = {
   accept: 'success',
   drop: 'danger',
   reject: 'warning',
+}
+
+function rawPreroutingGuardLabel(name: string): string | null {
+  if (name.startsWith('anti-spoof ')) return 'raw PREROUTING guard (anti-spoof)'
+  if (name.startsWith('loopback-guard ')) return 'raw PREROUTING guard (loopback)'
+  return null
+}
+
+function hasFirewallEndpoint(instance: Instance | undefined): boolean {
+  if (!instance?.capabilities?.includes('firewall')) return false
+  const config = instance.config as Record<string, unknown> | undefined
+  const endpoints = config?.agent_endpoints as Record<string, unknown> | undefined
+  const endpoint = endpoints?.firewall
+  return typeof endpoint === 'string' && endpoint.trim().length > 0
 }
 
 /* ------------------------------------------------------------------ */
@@ -83,6 +97,20 @@ export function FirewallRules() {
 
   // Reachable = agent payload shape (timestamp/nftables); unreachable = gateway zeroed fallback.
   const agentReachable = !isFirewallAgentUnreachable(stats)
+  const firewallAgentConfigured = hasFirewallEndpoint(instance)
+  const agentStatus = statsError
+    ? 'error'
+    : agentReachable
+      ? 'online'
+      : firewallAgentConfigured
+        ? 'unreachable'
+        : 'not-configured'
+  const agentHint =
+    statsError || agentReachable
+      ? null
+      : firewallAgentConfigured
+        ? 'Check the firewall agent logs or try Deploy.'
+        : 'No firewall agent endpoint configured for this instance'
 
   // Save failures propagate to FirewallRuleForm, whose inline banner is the
   // single error surface — no toast, and the dialog stays open because the
@@ -215,12 +243,20 @@ export function FirewallRules() {
     {
       key: 'name',
       header: 'Rule',
-      render: (rule: FirewallRule) => (
-        <div>
-          <p className="font-medium text-on-surface">{rule.name}</p>
-          {rule.description && <p className="text-xs text-on-surface-muted">{rule.description}</p>}
-        </div>
-      ),
+      render: (rule: FirewallRule) => {
+        const guardLabel = rawPreroutingGuardLabel(rule.name)
+        return (
+          <div>
+            <p className="font-medium text-on-surface">{rule.name}</p>
+            {rule.description && <p className="text-xs text-on-surface-muted">{rule.description}</p>}
+            {guardLabel && (
+              <Badge variant="neutral" className="mt-1">
+                {guardLabel}
+              </Badge>
+            )}
+          </div>
+        )
+      },
     },
     {
       key: 'source',
@@ -245,11 +281,11 @@ export function FirewallRules() {
     {
       key: 'service',
       header: 'Service',
-      className: 'font-mono',
+      className: 'font-mono w-40',
       render: (rule: FirewallRule) => (
-        <span className="text-sm text-on-surface-muted">
+        <div className="max-w-[8rem] [overflow-wrap:anywhere] text-sm text-on-surface-muted">
           {rule.service_protocol.toUpperCase()}{rule.service_ports ? `:${rule.service_ports}` : ''}
-        </span>
+        </div>
       ),
     },
     {
@@ -319,7 +355,10 @@ export function FirewallRules() {
             {statsLoading ? (
               <Skeleton className="h-6 w-24" />
             ) : (
-              <StatusBadge status={statsError ? 'error' : agentReachable ? 'online' : 'offline'} />
+              <StatusBadge status={agentStatus} />
+            )}
+            {!statsLoading && agentHint && (
+              <span className="text-xs text-on-surface-muted">{agentHint}</span>
             )}
           </div>
           {typeof stats?.connections === 'object' && (
