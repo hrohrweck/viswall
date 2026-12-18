@@ -1,0 +1,28 @@
+# E2E test overlay — layer it over the base stack:
+#   docker compose -f deployments/docker/docker-compose.yml \
+#                  -f deployments/docker/docker-compose.e2e.yml config|up
+#
+# Fast metrics cadence for short test runs, a stub Ollama API (built from
+# tests/e2e/fixtures/fake_ollama) on the viswall network, and a pinned IPv4
+# bridge subnet so a concurrent E2E stack never collides with the host's
+# auto-allocated networks. Service definitions and profiles are untouched —
+# only api-gateway's METRICS_INTERVAL is overridden.
+services:
+  api-gateway:
+    environment:
+      METRICS_INTERVAL: "2"
+
+  fake-ollama:
+    build: ../../tests/e2e/fixtures/fake_ollama
+    networks:
+      - viswall
+
+networks:
+  viswall:
+    # Compose REPLACES ipam.config on merge, so the overlay must restate both
+    # subnets: the pinned IPv4 one and the base's IPv6 one (enable_ipv6 stays
+    # true via merge; dropping the V6 subnet here would break dual-stack).
+    ipam:
+      config:
+        - subnet: ${VISWALL_V4_SUBNET:-172.30.99.0/24}
+        - subnet: ${IPV6_SUBNET:-fd00:42::/64}
