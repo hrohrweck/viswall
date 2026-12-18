@@ -89,3 +89,11 @@ dkim/
 *.key
 *.pem
 *.p12
+
+# E2E test suite
+tests/e2e/runs/
+tests/e2e/.venv/
+# tests/e2e/lib is test source code, not a build artifact;
+# the global "lib/" pattern above would otherwise exclude it.
+!tests/e2e/lib/
+
