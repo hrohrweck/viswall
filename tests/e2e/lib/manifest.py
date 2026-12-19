@@ -71,6 +71,10 @@ class Capability:
     tier: str
     notes: str
     gap: bool
+    #: packet-level enforcement is actually asserted somewhere in ``tests``
+    #: (vm-tier tests on a real VM). False = "enforcement untested" — the
+    #: contract-tier labels stay honest via this flag, not prose alone.
+    enforcement: bool = False
 
 
 def load_manifest(manifest_path: Path) -> dict[str, Any]:
@@ -181,6 +185,11 @@ def validate_manifest(
             raise ManifestStructureError(
                 f"capability {name}: 'gap' must be a boolean"
             )
+        enforcement = entry.get("enforcement", False)
+        if not isinstance(enforcement, bool):
+            raise ManifestStructureError(
+                f"capability {name}: 'enforcement' must be a boolean"
+            )
 
         validated[name] = Capability(
             name=name,
@@ -190,5 +199,6 @@ def validate_manifest(
             tier=tier,
             notes=notes.strip(),
             gap=gap,
+            enforcement=enforcement,
         )
     return validated

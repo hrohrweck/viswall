@@ -14,6 +14,7 @@ import yaml
 from lib.manifest import (
     ManifestCapabilityError,
     ManifestServiceError,
+    ManifestStructureError,
     ManifestTestFileError,
     load_manifest,
     validate_manifest,
@@ -84,6 +85,54 @@ def test_real_manifest_covers_all_capabilities_and_accepts_dhcp_gap() -> None:
     dhcp = capabilities["dhcp"]
     assert dhcp.gap is True
     assert dhcp.services == ()
+
+
+def test_real_manifest_enforcement_marks_exactly_the_vm_capabilities() -> None:
+    capabilities = validate_manifest(
+        load_manifest(E2E_ROOT / "manifest.yaml"),
+        e2e_root=E2E_ROOT,
+        compose_path=COMPOSE_PATH,
+    )
+    enforced = {name for name, cap in capabilities.items() if cap.enforcement}
+    assert enforced == {"firewall", "nat", "qos", "vpn"}
+    for name in enforced:
+        assert any(
+            test.startswith("vm/") for test in capabilities[name].tests
+        ), f"{name}: enforcement: true needs a vm-tier test file"
+    assert capabilities["dns"].enforcement is False
+
+
+def test_enforcement_defaults_to_false_and_accepts_bool(tmp_path: Path) -> None:
+    compose = _write_compose(tmp_path)
+    (tmp_path / "test_auth_placeholder.py").write_text("")
+    manifest = _write_manifest(
+        tmp_path,
+        {
+            "auth": _entry(),
+            "firewall": _entry(enforcement=True, tier="vm"),
+        },
+    )
+    capabilities = validate_manifest(
+        load_manifest(manifest),
+        e2e_root=tmp_path,
+        compose_path=compose,
+    )
+    assert capabilities["auth"].enforcement is False
+    assert capabilities["firewall"].enforcement is True
+
+
+def test_invalid_enforcement_rejected(tmp_path: Path) -> None:
+    compose = _write_compose(tmp_path)
+    (tmp_path / "test_auth_placeholder.py").write_text("")
+    manifest = _write_manifest(
+        tmp_path, {"auth": _entry(enforcement="yes")}
+    )
+    with pytest.raises(ManifestStructureError, match="enforcement"):
+        validate_manifest(
+            load_manifest(manifest),
+            e2e_root=tmp_path,
+            compose_path=compose,
+        )
 
 
 def test_unknown_capability_rejected(tmp_path: Path) -> None:

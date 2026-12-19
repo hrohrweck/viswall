@@ -5,9 +5,11 @@ CRUD persisted via GET and the deploy/render response behavior the code
 implements when NO agent is reachable (apply -> 502 "Agent error: ...",
 status -> the unreachable sentinel, stats -> zeroed counters). The
 firewall-service agent runs with VALIDATION_MODE=render-only in compose
-and is never booted here, so AGENT-SIDE ENFORCEMENT (nftables on the
-host, table inet viswall) IS UNTESTED until the vm tier lands - see
-tests/e2e/docs/vm-tier-feasibility.md.
+and is never booted here. Agent-side enforcement (nftables on the host,
+table inet viswall) is covered by the vm tier:
+vm/test_enforcement_firewall.py asserts real accept/drop packet flows
+through the real agent on a disposable QEMU/KVM VM (manifest.yaml:
+firewall enforcement: true).
 
 Agent dispatch tests pin the endpoints at a dead loopback address
 (lib.api_contract.dead_agent_endpoints) so "agent unreachable" is a

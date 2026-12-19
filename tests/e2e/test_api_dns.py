@@ -16,8 +16,9 @@ On-the-wire resolution enforcement (queries against the published
 :53/:5353 listener) is not asserted here - it needs a DNS client the
 e2e venv deliberately does not carry, and the VALIDATION_MODE
 render-only posture means BIND behavior stays a contract, not an
-enforcement, until the vm tier lands (see
-tests/e2e/docs/vm-tier-feasibility.md).
+enforcement. DNS enforcement remains untested at every tier
+(manifest.yaml: dns enforcement: false - a BIND9 VM image would be too
+heavy for the vm tier as it stands).
 
 When the agent is NOT booted, this module pins the instance's dns
 endpoint at a dead loopback address for its whole duration: the gateway

@@ -4,9 +4,11 @@ CONTRACT-TIER LABEL: gateway contract only - policy/class CRUD persisted
 via GET, HTB default-class materialization, the duplicate-interface 409,
 and the apply/stats response behavior the code implements when no agent
 is reachable (apply -> queued, stats -> 200 with empty queues). The
-firewall-service agent that owns `tc` on the host is never booted here,
-so BANDWIDTH ENFORCEMENT IS UNTESTED until the vm tier lands - see
-tests/e2e/docs/vm-tier-feasibility.md.
+firewall-service agent that owns `tc` on the host is never booted here.
+Bandwidth enforcement is covered by the vm tier:
+vm/test_enforcement_qos.py asserts a measured unshaped-vs-htb-capped
+egress delta on a disposable QEMU/KVM VM (manifest.yaml: qos
+enforcement: true).
 """
 from __future__ import annotations
 

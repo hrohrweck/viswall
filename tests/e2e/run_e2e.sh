@@ -400,7 +400,9 @@ fi
 TEST_START=$SECONDS
 log "pytest: ${PYTEST_ARGS[*]}"
 set +e
-"$PY" -m pytest tests/e2e "${PYTEST_ARGS[@]}" -q --junitxml "$RUN_DIR/junit.xml"
+# -s: test evidence prints (observed before/after numbers) stream into
+# console.log instead of dying in pytest's capture on green runs
+"$PY" -m pytest tests/e2e "${PYTEST_ARGS[@]}" -q -s --junitxml "$RUN_DIR/junit.xml"
 PYTEST_RC=$?
 set -e
 TEST_SECS=$(( SECONDS - TEST_START ))

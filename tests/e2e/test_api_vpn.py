@@ -4,9 +4,11 @@ CONTRACT-TIER LABEL: gateway contract only - WireGuard server CRUD
 persisted via GET, the admin/response private-key split, and the
 site-to-site initialize deploy behavior the code implements when no VPN
 agent is reachable (502 "VPN agent error: ...", row persisted as desired
-state). The vpn-service agent is never booted here, so TUNNEL BRING-UP
-AND TRAFFIC ENFORCEMENT ARE UNTESTED until the vm tier lands - see
-tests/e2e/docs/vm-tier-feasibility.md.
+state). The vpn-service agent is never booted here. Tunnel bring-up and
+traffic enforcement are covered by the vm tier:
+vm/test_enforcement_vpn.py asserts a real WireGuard handshake + tunnel
+traffic through the real agent on a disposable QEMU/KVM VM
+(manifest.yaml: vpn enforcement: true).
 """
 from __future__ import annotations
 

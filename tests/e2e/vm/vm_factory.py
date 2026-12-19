@@ -18,6 +18,8 @@ reusable machinery the vm-tier pytest tests (T16) will build on):
       agent = vm.deploy_firewall_agent()          # real services/firewall-service
       agent.apply_ruleset(rules=[...])            # POST /firewall/apply
       text = agent.nft_table()                    # `nft list table inet viswall`
+      vpn = vm.deploy_vpn_agent()                 # real services/vpn-service (T16)
+      vpn.apply(address=..., endpoint=..., ...)   # POST /vpn/apply (wg-quick@client)
       vm.snapshot("base")                         # disk snapshot + state capture
       ... mutate ...
       vm.rollback("base")                         # byte-identical table restored
@@ -105,7 +107,8 @@ BASE_IMAGE_URL = (
 )
 BASE_IMAGE_NAME = "noble-server-cloudimg-amd64.img"
 AGENT_PORT = 8081  # agent default (FIREWALL_AGENT_PORT); VM loopback only
-AGENT_DEPS = "fastapi uvicorn pydantic"  # the agent Dockerfile's pip line
+VPN_AGENT_PORT = 8083  # vpn agent default (VPN_AGENT_PORT); VM loopback only
+AGENT_DEPS = "fastapi uvicorn pydantic"  # both agents' Dockerfile pip line
 VM_USER = "e2e"
 #: Guest ports the agent's renderer always accepts or meters (see
 #: NFTablesManager._MGMT_ACCEPTS / METER_SPECS). Probe/extra ports are
@@ -254,12 +257,69 @@ class _PortClaim:
         self._socks.clear()
 
 
-class FirewallAgent:
+def mgmt_meter_rule(limit: str = "1000/minute") -> dict:
+    """A tcp/22 gateway rule row that raises the renderer's per-source
+    ssh meter — the agent's documented override surface (a row with
+    ``limit`` set replaces the built-in 10/minute default).
+
+    A vm-tier session drives the VM through many short SSH connections
+    that ALL arrive from the single slirp source IP; with the default
+    meter a combined multi-module run exhausts the bucket, guest-side
+    SYNs get dropped and every later connection dies in the banner
+    exchange. Production consoles tune exactly this row — the tests do
+    the same through the real API instead of weakening the agent.
+    """
+    return {
+        "id": 100,
+        "name": "e2e-mgmt-ssh-limit",
+        "action": "accept",
+        "service_protocol": "tcp",
+        "service_ports": "22",
+        "limit": limit,
+        "log_enabled": False,
+        "order_index": 0,
+    }
+
+
+class AgentApi:
+    """One in-VM agent's loopback HTTP API (X-Instance-Key authed).
+
+    The factory deploys each agent with a fresh random INSTANCE_API_KEY
+    bound to 127.0.0.1 inside the VM, so the client curls it through
+    SSH — exactly how the gateway reaches a real host agent.
+    """
+
+    def __init__(self, vm: "VmHandle", port: int) -> None:
+        self.vm = vm
+        self.port = port
+        self.api_key = f"vwvm_{secrets.token_hex(16)}"
+
+    def call(self, method: str, path: str, body: Optional[dict] = None) -> dict:
+        """Authed HTTP call to the agent; JSON-decoded; fail-loud."""
+        cmd = ["curl", "-sS", "--max-time", "60", "-X", method]
+        cmd += ["-H", f"X-Instance-Key: {self.api_key}"]
+        if body is not None:
+            cmd += ["-H", "Content-Type: application/json",
+                    "--data", json.dumps(body)]
+        cmd += [f"http://127.0.0.1:{self.port}{path}"]
+        proc = self.vm.ssh(shlex.join(cmd), check=False)
+        if proc.returncode != 0:
+            raise VmFactoryError(
+                f"agent {method} {path} unreachable: {proc.stderr.strip()}"
+            )
+        try:
+            return json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise VmFactoryError(
+                f"agent {method} {path} returned non-JSON: {proc.stdout!r}"
+            ) from exc
+
+
+class FirewallAgent(AgentApi):
     """The real in-VM firewall agent driven over SSH to its loopback API."""
 
     def __init__(self, vm: "VmHandle") -> None:
-        self.vm = vm
-        self.api_key = f"vwvm_{secrets.token_hex(16)}"
+        super().__init__(vm, AGENT_PORT)
 
     def apply_ruleset(
         self,
@@ -267,15 +327,22 @@ class FirewallAgent:
         *,
         nat_rules: Optional[list] = None,
         routing_rules: Optional[list] = None,
+        qos: Optional[list] = None,
     ) -> dict:
-        """POST /firewall/apply with X-Instance-Key; asserts clean enforcement."""
+        """POST /firewall/apply with X-Instance-Key; asserts clean enforcement.
+
+        ``qos`` mirrors the gateway's qos payload list (interface, algorithm,
+        download_kbps/upload_kbps, classes) — the agent's apply pipeline
+        renders the nft ruleset AND drives ``tc`` in one dispatch.
+        """
         payload = {
             "interfaces": [],
             "rules": rules,
             "nat_rules": nat_rules or [],
             "routing_rules": routing_rules or [],
+            "qos": qos,
         }
-        resp = self._call("POST", "/firewall/apply", payload)
+        resp = self.call("POST", "/firewall/apply", payload)
         if not (
             resp.get("applied") is True
             and resp.get("validation_mode") is False
@@ -290,26 +357,59 @@ class FirewallAgent:
         return self.vm.nft_table()
 
     def status(self) -> dict:
-        return self._call("GET", "/firewall/status")
+        return self.call("GET", "/firewall/status")
 
-    def _call(self, method: str, path: str, body: Optional[dict] = None) -> dict:
-        cmd = ["curl", "-sS", "--max-time", "30", "-X", method]
-        cmd += ["-H", f"X-Instance-Key: {self.api_key}"]
-        if body is not None:
-            cmd += ["-H", "Content-Type: application/json",
-                    "--data", json.dumps(body)]
-        cmd += [f"http://127.0.0.1:{AGENT_PORT}{path}"]
-        proc = self.vm.ssh(shlex.join(cmd), check=False)
-        if proc.returncode != 0:
-            raise VmFactoryError(
-                f"agent {method} {path} unreachable: {proc.stderr.strip()}"
-            )
-        try:
-            return json.loads(proc.stdout)
-        except json.JSONDecodeError as exc:
-            raise VmFactoryError(
-                f"agent {method} {path} returned non-JSON: {proc.stdout!r}"
-            ) from exc
+
+class VpnAgent(AgentApi):
+    """The real in-VM vpn agent (WireGuard site-to-site client manager).
+
+    ``apply`` renders+writes ``/etc/wireguard/client.conf`` and restarts
+    ``wg-quick@client`` through ``nsenter -t 1 … systemctl`` — inside the
+    VM systemd IS PID 1, so the host-container assumption holds as-is.
+    """
+
+    def __init__(self, vm: "VmHandle") -> None:
+        super().__init__(vm, VPN_AGENT_PORT)
+
+    def apply(
+        self,
+        *,
+        address: str,
+        endpoint: str,
+        peer_public_key: str,
+        allowed_ips: str,
+        private_key: Optional[str] = None,
+        persistent_keepalive: int = 25,
+        name: str = "e2e-vm-tunnel",
+    ) -> dict:
+        resp = self.call("POST", "/vpn/apply", {
+            "protocol": "wireguard",
+            "name": name,
+            "address": address,
+            "private_key": private_key,
+            "endpoint": endpoint,
+            "peer_public_key": peer_public_key,
+            "allowed_ips": allowed_ips,
+            "persistent_keepalive": persistent_keepalive,
+        })
+        if resp.get("applied") is not True:
+            raise VmFactoryError(f"vpn apply did not succeed: {resp}")
+        return resp
+
+    def start(self) -> dict:
+        resp = self.call("POST", "/vpn/start", {"protocol": "wireguard"})
+        if resp.get("success") is not True:
+            raise VmFactoryError(f"vpn start did not succeed: {resp}")
+        return resp
+
+    def stop(self) -> dict:
+        resp = self.call("POST", "/vpn/stop", {"protocol": "wireguard"})
+        if resp.get("success") is not True:
+            raise VmFactoryError(f"vpn stop did not succeed: {resp}")
+        return resp
+
+    def status(self) -> dict:
+        return self.call("GET", "/vpn/status")
 
 
 @dataclass
@@ -335,6 +435,7 @@ class VmHandle:
         self.ssh_port = 0
         self._qemu_pid: Optional[int] = None
         self._agent: Optional[FirewallAgent] = None
+        self._vpn_agent: Optional[VpnAgent] = None
         self._last_applied_payload: Optional[dict] = None
         self._snapshots: dict[str, _Snapshot] = {}
         self._claim: Optional[_PortClaim] = None
@@ -435,26 +536,45 @@ class VmHandle:
 
     # -- agent deployment ---------------------------------------------------
 
+    def _push_agent_package(self, service: str, package: str) -> None:
+        """Tar the real agent source over SSH and unpack under /opt/viswall."""
+        src = REPO_ROOT / "services" / service
+        if not (src / package).is_dir():
+            raise VmFactoryError(f"agent source missing: {src / package}")
+        pipe = (
+            f"tar czf - -C {shlex.quote(str(src))} {package} "
+            f"| {shlex.join(self._ssh_base())} 'cat > /tmp/vw-agent.tgz'"
+        )
+        _sh(["bash", "-c", pipe], timeout=120)
+        self.sudo(
+            f"mkdir -p /opt/viswall && tar xzf /tmp/vw-agent.tgz -C /opt/viswall"
+        )
+
+    def _ensure_venv(self) -> None:
+        # venv, not --break-system-packages: the cloud image ships a debian
+        # typing_extensions without a RECORD file pip cannot uninstall.
+        self.sudo(
+            "test -x /opt/viswall/venv/bin/pip || "
+            f"(python3 -m venv /opt/viswall/venv "
+            f"&& /opt/viswall/venv/bin/pip install {AGENT_DEPS})",
+            timeout=300,
+        )
+
+    def _install_unit(self, unit_name: str, unit_text: str) -> None:
+        self.ssh(
+            f"sudo -n tee /etc/systemd/system/{unit_name} >/dev/null",
+            input_text=unit_text,
+        )
+        self.sudo(
+            f"systemctl daemon-reload && systemctl enable --now {unit_name}"
+        )
+
     def deploy_firewall_agent(self) -> FirewallAgent:
         """Deploy the real services/firewall-service into the VM (idempotent)."""
         if self._agent is not None:
             return self._agent
-        src = REPO_ROOT / "services" / "firewall-service"
-        if not (src / "viswall_firewall_agent").is_dir():
-            raise VmFactoryError(f"agent source missing: {src}")
-        pipe = (
-            f"tar czf - -C {shlex.quote(str(src))} viswall_firewall_agent "
-            f"| {shlex.join(self._ssh_base())} 'cat > /tmp/vw-agent.tgz'"
-        )
-        _sh(["bash", "-c", pipe], timeout=120)
-        self.sudo("mkdir -p /opt/viswall && tar xzf /tmp/vw-agent.tgz -C /opt/viswall")
-        # venv, not --break-system-packages: the cloud image ships a debian
-        # typing_extensions without a RECORD file pip cannot uninstall.
-        self.sudo(
-            f"python3 -m venv /opt/viswall/venv "
-            f"&& /opt/viswall/venv/bin/pip install {AGENT_DEPS}",
-            timeout=300,
-        )
+        self._push_agent_package("firewall-service", "viswall_firewall_agent")
+        self._ensure_venv()
         agent = FirewallAgent(self)
         unit = f"""[Unit]
 Description=Viswall firewall agent (vm factory)
@@ -474,28 +594,65 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 """
-        self.ssh(
-            "sudo -n tee /etc/systemd/system/viswall-firewall.service >/dev/null",
-            input_text=unit,
-        )
-        self.sudo(
-            "systemctl daemon-reload && systemctl enable --now viswall-firewall.service"
-        )
-        self._wait_agent()
+        self._install_unit("viswall-firewall.service", unit)
+        self._wait_agent(AGENT_PORT)
         self._agent = agent
         return agent
 
-    def _wait_agent(self) -> None:
+    def deploy_vpn_agent(self) -> VpnAgent:
+        """Deploy the real services/vpn-service into the VM (idempotent).
+
+        Same shape as the firewall deploy (tar + shared venv + systemd
+        unit, VALIDATION_MODE does not exist on the vpn agent) plus the
+        vpn agent's own OS deps: wireguard-tools (``wg``/``wg-quick`` and
+        the ``wg-quick@.service`` template unit the agent restarts) and a
+        writable /etc/wireguard for ``client.conf``.
+        """
+        if self._vpn_agent is not None:
+            return self._vpn_agent
+        self.sudo(
+            "apt-get update -qq && apt-get install -y wireguard-tools iproute2",
+            timeout=420,
+        )
+        self.sudo("mkdir -p /etc/wireguard /var/lib/viswall-vpn")
+        self._push_agent_package("vpn-service", "viswall_vpn_agent")
+        self._ensure_venv()
+        agent = VpnAgent(self)
+        unit = f"""[Unit]
+Description=Viswall vpn agent (vm factory)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/viswall
+Environment=INSTANCE_API_KEY={agent.api_key}
+Environment=AGENT_HOST=127.0.0.1
+Environment=VPN_AGENT_PORT={VPN_AGENT_PORT}
+Environment=STATE_DIR=/var/lib/viswall-vpn
+Environment=WG_CONF_DIR=/etc/wireguard
+# no gateway inside the VM: the agent's heartbeat loop retries silently
+ExecStart=/opt/viswall/venv/bin/python3 -u -m viswall_vpn_agent
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+"""
+        self._install_unit("viswall-vpn.service", unit)
+        self._wait_agent(VPN_AGENT_PORT)
+        self._vpn_agent = agent
+        return agent
+
+    def _wait_agent(self, port: int) -> None:
         def health_attempt() -> Tuple[bool, str]:
             attempt = self.ssh(
-                f"curl -sS --max-time 5 http://127.0.0.1:{AGENT_PORT}/health",
+                f"curl -sS --max-time 5 http://127.0.0.1:{port}/health",
                 check=False,
             )
             return "healthy" in attempt.stdout, (
                 attempt.stdout.strip() or attempt.stderr.strip()
             )
 
-        _wait_for(f"{self.vm_id} agent /health",
+        _wait_for(f"{self.vm_id} agent(:{port}) /health",
                   time.monotonic() + 60, health_attempt)
 
     # -- snapshot / rollback --------------------------------------------------
@@ -551,6 +708,7 @@ WantedBy=multi-user.target
                     snap.payload["rules"],
                     nat_rules=snap.payload.get("nat_rules"),
                     routing_rules=snap.payload.get("routing_rules"),
+                    qos=snap.payload.get("qos"),
                 )
         restored = self.nft_table()
         if restored != snap.table:

@@ -83,9 +83,10 @@ TIERS: tuple[str, ...] = ("container", "vm")
 
 VM_TIER_NOTE = (
     "E2E_TIER=vm: vm-tier enforcement tests run against a disposable "
-    "QEMU/KVM VM booted per test by tests/e2e/vm/vm_factory.py (T15); "
-    "services are the base platform only — the privileged agents never "
-    "boot in compose. Resources: run one VM at a time (self-test: "
+    "QEMU/KVM VM booted per pytest session by tests/e2e/vm/vm_factory.py "
+    "(T15; one session, one VM, destroyed on teardown); services are the "
+    "base platform only — the privileged agents never boot in compose. "
+    "Resources: run one VM at a time (self-test: "
     "tests/e2e/vm/factory_selftest.py)."
 )
 

@@ -30,8 +30,13 @@ runs in its own virtualenv with exactly three dependencies: `pytest`,
 | `test_degradation.py` | Degradation contracts: unreachable node agent → 503, Redis kill + recovery |
 | `test_dhcp_placeholder.py` | The remaining placeholder — dhcp is a scope gap (no runtime) |
 | `vm/boundary_proof.py` | T14 frozen evidence artifact: one-VM packet-level enforcement proof (standalone script) |
-| `vm/vm_factory.py` | T15 VM tier factory: disposable QEMU/KVM VMs + agent deploy + snapshot/rollback (stdlib-only, + CLI) |
+| `vm/vm_factory.py` | T15 VM tier factory: disposable QEMU/KVM VMs + agent deploy (firewall AND vpn) + snapshot/rollback (stdlib-only, + CLI) |
 | `vm/factory_selftest.py` | Factory self-test: concurrency, isolation, byte-identical rollback, teardown proof (KVM needed, not a pytest module) |
+| `vm/conftest.py` | T16 session fixture: ONE VM per pytest session for the enforcement modules |
+| `vm/test_enforcement_firewall.py` | T16 firewall enforcement: accept/drop packet flows through the real agent (markers `vm firewall`) |
+| `vm/test_enforcement_nat.py` | T16 NAT enforcement: real DNAT translation carries the flow (markers `vm nat`) |
+| `vm/test_enforcement_qos.py` | T16 QoS enforcement: measured unshaped vs htb-shaped egress (markers `vm qos`) |
+| `vm/test_enforcement_vpn.py` | T16 VPN enforcement: real WireGuard handshake + tunnel + lifecycle (markers `vm vpn`) |
 | `docs/` | Doc-weakness oracles (3 capped), command allowlist, parity notes |
 | `reporting/run_report.py` | `<run_dir>/report.md` writer (summary + surfaces-exercised line) |
 | `reporting/junit_summary.py` | junit.xml → run report (counts + surfaces by capability/tier) |
@@ -88,12 +93,13 @@ excluded, with a NOTE pointing at `docs/vm-tier-feasibility.md`; the gap
 capability `dhcp` is refused with a named error. With `E2E_TIER=vm` the
 runner boots the base platform and runs the vm-marker enforcement tests
 (`--capabilities <caps> -m vm`; no CAPABILITIES → every vm-marked test):
-the agents under test live in disposable QEMU/KVM VMs booted per test by
-`vm/vm_factory.py`, never in compose (the privileged host-network
-services stay forbidden). Container-tier, docs and `smoke` selections are
-refused with named errors at the vm tier — they have no vm-marked tests
-and would collect nothing. The NOTE printed for every vm-tier selection
-names the factory and the resource rule (one VM at a time).
+the agents under test live in disposable QEMU/KVM VMs booted per pytest
+session by `vm/vm_factory.py` (one VM at a time), never in compose (the
+privileged host-network services stay forbidden). Container-tier, docs
+and `smoke` selections are refused with named errors at the vm tier —
+they have no vm-marked tests and would collect nothing. The NOTE printed
+for every vm-tier selection names the factory and the resource rule (one
+VM at a time).
 
 Health is gated by bounded polling (default deadline 240s, 2s interval,
 no fixed sleeps): postgres `pg_isready`, redis `redis-cli ping`,
@@ -199,10 +205,9 @@ tiers:
 tests/e2e/.venv/bin/python -m pytest tests/e2e -q -m "not container and not vm"
 ```
 
-(The only vm-marked test today is the offline dhcp placeholder, so the
-old `-m "not container"` still passes; once T16 adds real vm-tier tests
-it would collect KVM-needing VM boots in an offline run — hence the
-two-tier exclusion.)
+(Besides the offline dhcp placeholder, the vm marker now collects the
+T16 enforcement tests, which each boot a real VM — hence the two-tier
+exclusion.)
 
 The runner always selects the stack tests (`-m container` for smoke,
 `--capabilities …` otherwise, `-m vm` at the vm tier) and always exports
@@ -227,12 +232,19 @@ machinery forward.
   SSH + cloud-init probe poll), `deploy_firewall_agent()` (real
   `services/firewall-service` over tar+ssh, venv pip, systemd unit,
   `VALIDATION_MODE=0`, per-VM random `INSTANCE_API_KEY`),
-  `nft_table()` (`nft list table inet viswall`, `''` when absent),
-  `snapshot(name)` / `rollback(name)`, `destroy()` (idempotent),
-  `host_port(guest)` for extra forwarded ports.
-- **`FirewallAgent`** — `apply_ruleset(rules, nat_rules, routing_rules)`
-  posting the real `/firewall/apply` with `X-Instance-Key` (asserts
-  `applied: true`, `validation_mode: false`, `errors: []`).
+  `deploy_vpn_agent()` (same shape for the real `services/vpn-service`,
+  plus wireguard-tools in the guest), `nft_table()` (`nft list table
+  inet viswall`, `''` when absent), `snapshot(name)` / `rollback(name)`,
+  `destroy()` (idempotent), `host_port(guest)` for extra forwarded ports.
+- **`FirewallAgent`** — `apply_ruleset(rules, nat_rules, routing_rules,
+  qos)` posting the real `/firewall/apply` with `X-Instance-Key` (asserts
+  `applied: true`, `validation_mode: false`, `errors: []`), plus generic
+  `call(method, path, body)` for the agent's other endpoints
+  (`/qos/apply`, `/qos/stats/{iface}`, …).
+- **`VpnAgent`** — `apply(address, endpoint, peer_public_key,
+  allowed_ips, private_key, persistent_keepalive)` posting the real
+  `/vpn/apply` (writes client.conf, restarts `wg-quick@client`), plus
+  `start()` / `stop()` / `status()`.
 - **Port claiming (the T14 TOCTOU fix)**: candidates are held as bound
   LISTEN sockets until qemu starts; a qemu bind failure retries with
   fresh ports; after start each port is verified owned by this VM's qemu
@@ -264,6 +276,29 @@ machinery forward.
   mutate → rollback restores a byte-identical table and disk state;
   teardown leaves zero qemu processes and no run dirs. Evidence JSON
   lands in `runs/vm-selftest-*.evidence.json` (gitignored).
+
+## VM tier enforcement tests (`vm/test_enforcement_*.py`, T16)
+
+One VM per pytest session (`vm/conftest.py:e2e_vm`), one module per
+capability, every assertion at packet level through the REAL agent APIs
+(`VALIDATION_MODE=0`):
+
+- **firewall** — accept rule → HTTP 200 through hostfwd; drop rule →
+  curl silently times out while SSH stays alive; accept again → flow
+  restored.
+- **nat** — DNAT guest port → in-VM service: the flow only answers when
+  the prerouting rewrite is live (and a wrong target re-blocks it).
+- **qos** — measured VM→host egress, unshaped vs an agent-applied htb
+  class ceiling; asserts the shaped rate is ≥5x below baseline and the
+  `tc -s` counters carry the bytes.
+- **vpn** — the real vpn agent applies a WireGuard client against a
+  peer in a network namespace (veth bridge): real handshake, tunnel
+  ping, rx/tx counters, and `/vpn/stop` tears it down.
+
+`manifest.yaml` records this with `enforcement: true` on those four
+capabilities (the contract-tier "enforcement" labels point here);
+`dns` stays `enforcement: false` — a BIND9 VM image was judged too
+heavy, so DNS enforcement remains a declared gap.
 
 ## Bootstrap API and session fixtures (lib/bootstrap.py)
 

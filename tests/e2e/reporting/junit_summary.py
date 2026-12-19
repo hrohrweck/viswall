@@ -22,14 +22,21 @@ from reporting.run_report import write_run_report  # noqa: E402
 
 
 def _file_to_capability() -> dict[str, tuple[str, str]]:
-    """Manifest test filename → (capability, tier)."""
+    """Manifest test BASENAME → (capability, tier).
+
+    junit testcase files carry only the module basename (the ``file``
+    attr's ``Path.name`` or the classname fallback), so the mapping keys
+    are basenames too — subpath entries like ``vm/test_enforcement_*.py``
+    or ``docs/test_doc_oracles.py`` then attribute their results to the
+    right capability instead of silently missing.
+    """
     capabilities = validate_manifest(
         load_manifest(E2E_ROOT / "manifest.yaml"),
         E2E_ROOT,
         E2E_ROOT.parent.parent / "deployments" / "docker" / "docker-compose.yml",
     )
     return {
-        test: (record.name, record.tier)
+        Path(test).name: (record.name, record.tier)
         for record in capabilities.values()
         for test in record.tests
     }

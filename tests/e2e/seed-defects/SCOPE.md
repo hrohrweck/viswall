@@ -3,7 +3,12 @@
 Named scope decisions — deliberately NOT defects (nothing here is broken
 behavior; it is coverage the suite does not attempt, with a reason). The
 dhcp record mirrors `manifest.yaml` (`gap: true`); the others have no
-manifest entry yet.
+manifest entry yet. Agent-side packet-level enforcement for firewall,
+nat, qos and vpn is now covered by the vm tier
+(`tests/e2e/vm/test_enforcement_*.py`, manifest `enforcement: true`) —
+the records below are the capabilities whose enforcement is still NOT
+exercised anywhere: dhcp (no runtime), sogo (no lane) and the
+node-agent's host interface apply.
 
 ## SCOPE-dhcp — no dhcp-service runtime
 
@@ -35,7 +40,8 @@ manifest entry yet.
 
 ## SCOPE-node-agent-apply — host interface apply is vm-tier only
 
-- Status: enforcement untested; container tier must never exercise it.
+- Status: enforcement untested (the one vm-tier agent surface the vm
+  tier does NOT cover); container tier must never exercise it.
 - Why: `POST /interfaces/apply` mutates the host — netlink changes and a
   write to `/etc/netplan/60-viswall.yaml` — from a `network_mode: host`,
   `pid: host`, privileged container. Running that in the container tier
@@ -43,10 +49,12 @@ manifest entry yet.
   capabilities by design (`lib/run_config.py`, `docs/vm-tier-feasibility.md`).
   The gateway-side API surface and the `try_mode`/`force` guardrails are
   likewise only exercised indirectly.
-- What would unblock it: the vm tier (pending the OQ2 decision, see
-  followups) or an offline harness that stubs netlink/netplan so the apply
-  planner's guardrails (default-route protection, netplan-presence check)
-  can be unit-tested without a host.
+- What would unblock it: extend the vm tier (the factory in
+  `vm/vm_factory.py` now exists — an enforcement test for the node
+  agent would deploy it into the same disposable VMs) or an offline
+  harness that stubs netlink/netplan so the apply planner's guardrails
+  (default-route protection, netplan-presence check) can be
+  unit-tested without a host.
 
 ## SCOPE-sdk-cli — live SDK/CLI coverage is deliberately narrow
 

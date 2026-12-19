@@ -3,9 +3,10 @@
 CONTRACT-TIER LABEL: gateway contract only - NAT rule CRUD persisted via
 GET plus the schema-boundary injection guard on the nft-rendered
 to_source/to_destination targets. The firewall-service agent (which owns
-the NAT ruleset) is never booted here, so AGENT-SIDE ENFORCEMENT IS
-UNTESTED until the vm tier lands - see
-tests/e2e/docs/vm-tier-feasibility.md.
+the NAT ruleset) is never booted here. Agent-side enforcement is
+covered by the vm tier: vm/test_enforcement_nat.py asserts a real DNAT
+translation on a disposable QEMU/KVM VM (manifest.yaml: nat
+enforcement: true).
 
 Note: the gateway exposes no NAT delete endpoint (desired-state model:
 rows are only superseded), so the created row intentionally survives the

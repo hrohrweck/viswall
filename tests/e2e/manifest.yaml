@@ -8,6 +8,11 @@
 # A capability with gap: true is a SCOPE record, not a defect: the backing
 # service does not exist in the compose stack today, and tests for it are
 # deferred until it does.
+#
+# enforcement: true means packet-level enforcement is actually asserted
+# by a test in `tests:` (a vm-tier test on a disposable QEMU/KVM VM);
+# false (the default) means the suite only pins the gateway contract and
+# the "enforcement untested" labels stay honest.
 capabilities:
   auth:
     services: [api-gateway, postgres, redis]
@@ -23,21 +28,28 @@ capabilities:
 
   firewall:
     services: [firewall-service, api-gateway]
-    tests: [test_api_firewall.py]
-    surfaces: [api, host-nftables]
+    tests: [test_api_firewall.py, vm/test_enforcement_firewall.py]
+    surfaces: [api, host-nftables, vm-packet]
     tier: vm
+    enforcement: true
     notes: >-
       Rule CRUD via the gateway and live nftables apply on the host through
       the privileged firewall-service agent (table inet viswall).
+      Packet-level enforcement (accept/drop flows through a real agent on
+      a disposable QEMU/KVM VM) is asserted by vm/test_enforcement_firewall.py.
 
   nat:
     services: [firewall-service, api-gateway]
-    tests: [test_api_nat.py]
-    surfaces: [api, host-nftables]
+    tests: [test_api_nat.py, vm/test_enforcement_nat.py]
+    surfaces: [api, host-nftables, vm-dnat]
     tier: vm
+    enforcement: true
     notes: >-
       NAT/port-forward rules managed through the firewall-service agent;
       needs the host network namespace, hence tier vm.
+      DNAT translation enforcement (a flow only served through a live
+      prerouting rewrite on a disposable QEMU/KVM VM) is asserted by
+      vm/test_enforcement_nat.py.
 
   dns:
     services: [dns-service, api-gateway]
@@ -46,7 +58,11 @@ capabilities:
     tier: container
     notes: >-
       BIND deployment via dns-service, zone CRUD through the gateway, and
-      live resolution queries on the published listeners.
+      deploy dispatch to the agent. On-the-wire resolution enforcement
+      (live queries against the published :53 listener) is deliberately
+      untested: the e2e venv carries no DNS client and a BIND9 VM image
+      would be too heavy for the vm tier — enforcement stays false until
+      that changes.
 
   dhcp:
     services: []
@@ -71,21 +87,28 @@ capabilities:
 
   vpn:
     services: [vpn-service, api-gateway]
-    tests: [test_api_vpn.py]
-    surfaces: [api, wireguard-udp]
+    tests: [test_api_vpn.py, vm/test_enforcement_vpn.py]
+    surfaces: [api, wireguard-udp, vm-handshake]
     tier: vm
+    enforcement: true
     notes: >-
       WireGuard server/client CRUD, apply through the privileged vpn-service
-      agent on the host network, and tunnel bring-up checks.
+      agent on the host network, and tunnel bring-up checks. Real
+      handshake + tunnel traffic enforcement (agent apply, wg-quick@client
+      lifecycle, live counters on a disposable QEMU/KVM VM) is asserted by
+      vm/test_enforcement_vpn.py.
 
   qos:
     services: [firewall-service]
-    tests: [test_api_qos.py]
-    surfaces: [api, host-nftables]
+    tests: [test_api_qos.py, vm/test_enforcement_qos.py]
+    surfaces: [api, host-tc, vm-shaping]
     tier: vm
+    enforcement: true
     notes: >-
       Traffic shaping rules applied on the host through the firewall-service
-      agent; bandwidth verification needs the host namespace.
+      agent; bandwidth verification needs the host namespace. Measured
+      shaping enforcement (unshaped vs htb-capped egress on a disposable
+      QEMU/KVM VM) is asserted by vm/test_enforcement_qos.py.
 
   metrics:
     services: [prometheus, grafana, api-gateway]
