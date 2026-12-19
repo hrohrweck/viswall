@@ -23,3 +23,8 @@ pip install -q -e ".[dev]"
 python -m pytest tests/ -q
 python -m ruff check viswall_cli/
 python -m mypy viswall_cli/
+
+# Editable installs leave root-owned *.egg-info dirs in the workspace; the
+# agent user cannot utime/clean them later, which breaks the e2e stage's
+# fresh editable install. Clean them up while we are still root.
+rm -rf /repo/sdk/python/viswall_sdk.egg-info /repo/sdk/cli/viswall_cli.egg-info
