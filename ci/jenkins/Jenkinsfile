@@ -2,7 +2,9 @@
 //
 // Jobs: backend (pytest against real Postgres 16 / Redis 7),
 // frontend (lint + tsc + vitest + build), sdk (OpenAPI export/validate,
-// Python SDK tests + ruff + mypy, CLI tests, TypeScript SDK).
+// Python SDK tests + ruff + mypy, CLI tests, TypeScript SDK),
+// e2e (container-tier smoke suite, advisory) and migrations
+// (alembic lifecycle + zero-diff check, advisory).
 // Runs on the 'build' agent (enterprise host, docker-backed test sidecars).
 //
 // Triggered by the push/pull_request GitHub webhook relayed through
@@ -200,6 +202,77 @@ pipeline {
             node:20 \
             bash /repo/ci/jenkins/scripts/sdk_ts_tests.sh
         '''
+      }
+    }
+    // E2E smoke suite (advisory): container-tier stack on the agent host.
+    // Known red today: test_model_migration_zero_diff detects pre-existing
+    // model/migration drift (deferred "todo 21") — until that product defect
+    // is fixed the suite fails, so the stage is advisory: catchError keeps
+    // the build SUCCESS (commit status stays green) while the stage shows
+    // failed. Flip it to gating by removing the catchError once the drift
+    // is fixed.
+    stage('e2e') {
+      when { expression { isCiRun() } }
+      steps {
+        catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
+          // E2E_CAPABILITIES (build param / env) overrides the default smoke.
+          sh 'bash ci/jenkins/scripts/e2e_tests.sh'
+        }
+      }
+      post {
+        always {
+          // Run dir holds report.md, junit.xml, defects/, artifacts/, logs/,
+          // web-playwright traces (runs/ is gitignored — always exists or is
+          // empty; allowEmptyArchive covers the no-run case).
+          archiveArtifacts artifacts: 'tests/e2e/runs/**', allowEmptyArchive: true
+        }
+      }
+    }
+    // Migration lifecycle (advisory): upgrade head -> downgrade -1 ->
+    // upgrade head -> `alembic check` zero-diff against a throwaway
+    // postgres:16, run in viswall-ci-python:3.12 (alembic pinned in
+    // services/api-gateway/requirements.txt). Advisory for the same
+    // known-drift reason as the e2e stage; the full log is archived even
+    // when the chain fails.
+    stage('migrations') {
+      when { expression { isCiRun() } }
+      environment {
+        NET = "vw-net-${BUILD_TAG}"
+        TAG = BUILD_TAG.replaceAll('[^a-zA-Z0-9]', '')
+      }
+      steps {
+        catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
+          sh '''
+            mkdir -p tests/e2e/runs
+            docker network create $NET >/dev/null 2>&1 || true
+            docker rm -f vw-mig-$TAG >/dev/null 2>&1 || true
+            docker run -d --name vw-mig-$TAG --network $NET \
+              -e POSTGRES_USER=viswall -e POSTGRES_PASSWORD=viswall \
+              -e POSTGRES_DB=viswall_test postgres:16 >/dev/null
+            for i in $(seq 1 30); do
+              docker exec vw-mig-$TAG pg_isready -U viswall >/dev/null 2>&1 && break
+              sleep 1
+            done
+            docker exec vw-mig-$TAG pg_isready -U viswall
+            set +e
+            docker run --rm --network $NET \
+              -v "$PWD":/repo -w /repo/services/api-gateway \
+              -e DATABASE_URL=postgresql+asyncpg://viswall:viswall@vw-mig-$TAG:5432/viswall_test \
+              viswall-ci-python:3.12 \
+              bash -c "set -e; alembic upgrade head && alembic downgrade -1 && alembic upgrade head && alembic check" \
+              > tests/e2e/runs/migrations-lifecycle.log 2>&1
+            RC=$?
+            set -e
+            tail -n 60 tests/e2e/runs/migrations-lifecycle.log || true
+            exit $RC
+          '''
+        }
+      }
+      post {
+        always {
+          sh 'docker rm -f vw-mig-$TAG >/dev/null 2>&1 || true; docker network rm $NET >/dev/null 2>&1 || true'
+          archiveArtifacts artifacts: 'tests/e2e/runs/migrations-*.log', allowEmptyArchive: true
+        }
       }
     }
   }
