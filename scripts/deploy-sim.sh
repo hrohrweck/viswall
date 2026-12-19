@@ -154,7 +154,8 @@ done
 
 # --- 4. run the real deploy.sh on the target ----------------------------------
 
-log "running deploy.sh on the target (tag $DEPLOY_TAG, drill: ${DRILL:-no})"
+BEFORE_GOOD="$(sim_ssh "cat '$SIM_DEPLOY_DIR/deployments/docker/.last-good-tag' 2>/dev/null" || true)"
+log "running deploy.sh on the target (tag $DEPLOY_TAG, drill: ${DRILL:-no}, last-good: ${BEFORE_GOOD:-<none>})"
 REMOTE_ENV=""
 for kv in "${DEPLOY_ENV[@]}"; do
     key="${kv%%=*}"
@@ -172,10 +173,11 @@ if [ "$DRILL" = "--rollback-drill" ]; then
         die "rollback drill expected deploy.sh exit 1, got $DEPLOY_RC"
     fi
     LAST_GOOD="$(sim_ssh "cat '$SIM_DEPLOY_DIR/deployments/docker/.last-good-tag'")"
-    if [ "$LAST_GOOD" = "$TAG" ]; then
-        die "rollback drill: .last-good-tag was overwritten with the failed tag"
+    if [ -z "$BEFORE_GOOD" ] || [ "$LAST_GOOD" != "$BEFORE_GOOD" ]; then
+        die "rollback drill: .last-good-tag changed from '${BEFORE_GOOD:-<none>}' to '$LAST_GOOD'"
     fi
-    log "rollback drill OK: deploy failed as designed, stack stays at $LAST_GOOD"
+    [ "$LAST_GOOD" != "$DEPLOY_TAG" ] || die "rollback drill: drill tag was recorded as last-good"
+    log "rollback drill OK: deploy failed as designed, last-good stays at $LAST_GOOD"
 else
     if [ "$DEPLOY_RC" -ne 0 ]; then
         die "happy-path deploy failed with exit $DEPLOY_RC"
