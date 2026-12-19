@@ -62,11 +62,12 @@ fi
 
 # --- 2. push the sim images to Harbor (skipped for the rollback drill — it
 #        redeploys the previous tag, which is already there) -------------------
+SIM_DRILL_TAG="sim-drill-$(date +%Y%m%d%H%M%S)"
+
 if [ "$DRILL" != "--rollback-drill" ]; then
     log "logging into $SIM_REGISTRY as $HARBOR_USER"
     printf '%s' "$HARBOR_PASS" | docker login "$SIM_REGISTRY" \
         --username "$HARBOR_USER" --password-stdin
-    SIM_DRILL_TAG="sim-drill-$(date +%Y%m%d%H%M%S)"
     for svc in "${SERVICES[@]}"; do
         src="$GHCR_PREFIX/$svc:$TAG"
         dst="$SIM_REGISTRY/$svc:$TAG"
@@ -75,6 +76,15 @@ if [ "$DRILL" != "--rollback-drill" ]; then
         docker tag "$src" "$dst"
         docker push -q "$dst" >/dev/null
         docker tag "$src" "$SIM_REGISTRY/$svc:$SIM_DRILL_TAG"
+        docker push -q "$SIM_REGISTRY/$svc:$SIM_DRILL_TAG" >/dev/null
+    done
+else
+    log "drill mode: mirroring images under $SIM_DRILL_TAG"
+    printf '%s' "$HARBOR_PASS" | docker login "$SIM_REGISTRY" \
+        --username "$HARBOR_USER" --password-stdin
+    for svc in "${SERVICES[@]}"; do
+        docker pull -q "$GHCR_PREFIX/$svc:$TAG" >/dev/null
+        docker tag "$GHCR_PREFIX/$svc:$TAG" "$SIM_REGISTRY/$svc:$SIM_DRILL_TAG"
         docker push -q "$SIM_REGISTRY/$svc:$SIM_DRILL_TAG" >/dev/null
     done
 fi
