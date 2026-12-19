@@ -1,8 +1,11 @@
 #!/bin/sh
 set -e
 
-# Render nginx configuration with environment variables
-envsubst < /etc/nginx/nginx.conf.template > /etc/nginx/nginx.conf
+# Render nginx configuration with environment variables.
+# Substitute ONLY the template's own placeholders — an unfiltered envsubst
+# would blank every nginx runtime variable ($host, $http_upgrade,
+# $proxy_add_x_forwarded_for, ...), producing a config nginx -t rejects.
+envsubst '$SSL_CERT_PATH $SSL_KEY_PATH' < /etc/nginx/nginx.conf.template > /etc/nginx/nginx.conf
 
 # Create certbot webroot directory
 mkdir -p /var/www/certbot
@@ -49,7 +52,7 @@ if [ "$SSL_MODE" = "selfsigned" ]; then
 fi
 
 # Re-render config with SSL paths
-envsubst < /etc/nginx/nginx.conf.template > /etc/nginx/nginx.conf
+envsubst '$SSL_CERT_PATH $SSL_KEY_PATH' < /etc/nginx/nginx.conf.template > /etc/nginx/nginx.conf
 
 # Test nginx configuration
 echo "Testing nginx configuration..."
