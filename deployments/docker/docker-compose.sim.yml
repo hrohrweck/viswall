@@ -1,0 +1,27 @@
+# Deploy-simulation override (scripts/deploy-sim.sh): run the manager stack
+# on a disposable target (titan) WITHOUT the host-mutating agents and heavy
+# optional services. Layer on top of docker-compose.yml + prod.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+#     -f docker-compose.sim.yml up -d
+#
+# The `!override` tags REPLACE the base profiles so the privileged
+# host-network agents (firewall/vpn/node — they nsenter PID 1 and write
+# host nftables/netplan), the DNS publisher (binds the production IP), the
+# mail stack (Exim/Dovecot + host cert binds + SMTP ports) and the Ollama
+# model pull loop cannot start on the sim target, no matter which compose
+# profiles the deploy script activates.
+services:
+  firewall-service:
+    profiles: !override ["sim-disabled"]
+  vpn-service:
+    profiles: !override ["sim-disabled"]
+  node-agent:
+    profiles: !override ["sim-disabled"]
+  dns-service:
+    profiles: !override ["sim-disabled"]
+  mail-service:
+    profiles: !override ["sim-disabled"]
+  ollama:
+    profiles: !override ["sim-disabled"]
+  ollama-pull:
+    profiles: !override ["sim-disabled"]

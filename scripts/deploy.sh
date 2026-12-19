@@ -31,7 +31,7 @@ fi
 
 log() { echo "[deploy] $*"; }
 
-COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml $COMPOSE_EXTRA_FILES"
 # mail-service sits behind the "mail" compose profile but IS enabled in
 # production (Exim/Dovecot carry live mail), so stack apply and rollback
 # must include that profile. pull stays profile-less: mail-service has no
@@ -71,9 +71,12 @@ fi
 
 # ---------------------------------------------------------------------------
 # 3. Pull the tagged images and apply.
+#    VISWALL_SKIP_PULL=1 skips this (deploy-sim pre-pulls images itself).
 # ---------------------------------------------------------------------------
-log "Pulling images for tag $TAG"
-VISWALL_TAG="$TAG" $COMPOSE pull
+if [ "${VISWALL_SKIP_PULL:-0}" != "1" ]; then
+    log "Pulling images for tag $TAG"
+    VISWALL_TAG="$TAG" $COMPOSE pull
+fi
 log "Applying stack at tag $TAG"
 VISWALL_TAG="$TAG" $COMPOSE_UP up -d --remove-orphans
 
