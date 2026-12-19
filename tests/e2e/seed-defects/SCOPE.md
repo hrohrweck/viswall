@@ -12,10 +12,10 @@ node-agent's host interface apply.
 
 ## SCOPE-dhcp — no dhcp-service runtime
 
-- Status: deferred scope gap (recorded in `tests/e2e/manifest.yaml`, tier `vm`, `gap: true`).
+- Status: e2e-tier gap only. Since PR (issue #107): `services/dhcp-service/tests/` covers the Kea rendering, lease CSV parsing, release, apply gating and the agent API at unit level; what remains untested is the live agent (no compose runtime — the service is still commented out of `deployments/docker/docker-compose.yml`).
 - Why: `dhcp-service` is fully commented out of
   `deployments/docker/docker-compose.yml` — no build, no runtime, nothing to
-  point a test at (the manifest record carries an empty service list for
+  point an e2e test at (the manifest record carries an empty service list for
   exactly this reason). `tests/e2e/test_dhcp_placeholder.py` exists only so
   collection and manifest validation stay consistent. The Kea models and
   gateway CRUD exist, so any live test would need the agent running.
