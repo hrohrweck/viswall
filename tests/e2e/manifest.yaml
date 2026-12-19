@@ -23,7 +23,7 @@ capabilities:
 
   firewall:
     services: [firewall-service, api-gateway]
-    tests: [test_firewall_placeholder.py]
+    tests: [test_api_firewall.py]
     surfaces: [api, host-nftables]
     tier: vm
     notes: >-
@@ -32,7 +32,7 @@ capabilities:
 
   nat:
     services: [firewall-service, api-gateway]
-    tests: [test_nat_placeholder.py]
+    tests: [test_api_nat.py]
     surfaces: [api, host-nftables]
     tier: vm
     notes: >-
@@ -41,7 +41,7 @@ capabilities:
 
   dns:
     services: [dns-service, api-gateway]
-    tests: [test_dns_placeholder.py]
+    tests: [test_api_dns.py]
     surfaces: [api, dns-udp53]
     tier: container
     notes: >-
@@ -62,7 +62,7 @@ capabilities:
 
   mail:
     services: [mail-service, api-gateway]
-    tests: [test_mail_placeholder.py]
+    tests: [test_api_mail.py]
     surfaces: [api, smtp]
     tier: container
     notes: >-
@@ -71,7 +71,7 @@ capabilities:
 
   vpn:
     services: [vpn-service, api-gateway]
-    tests: [test_vpn_placeholder.py]
+    tests: [test_api_vpn.py]
     surfaces: [api, wireguard-udp]
     tier: vm
     notes: >-
@@ -80,7 +80,7 @@ capabilities:
 
   qos:
     services: [firewall-service]
-    tests: [test_qos_placeholder.py]
+    tests: [test_api_qos.py]
     surfaces: [api, host-nftables]
     tier: vm
     notes: >-
@@ -89,7 +89,7 @@ capabilities:
 
   metrics:
     services: [prometheus, grafana, api-gateway]
-    tests: [test_metrics_placeholder.py]
+    tests: [test_api_metrics.py]
     surfaces: [prom-scrape, grafana]
     tier: container
     notes: >-
@@ -98,7 +98,7 @@ capabilities:
 
   web:
     services: [web-ui, nginx]
-    tests: [test_web_placeholder.py]
+    tests: [test_web_playwright.py]
     surfaces: [https-ui]
     tier: container
     notes: >-
@@ -107,7 +107,7 @@ capabilities:
 
   cli:
     services: [api-gateway]
-    tests: [test_cli_placeholder.py]
+    tests: [test_cli_live.py, test_sdk_live.py]
     surfaces: [cli]
     tier: container
     notes: >-
@@ -116,7 +116,7 @@ capabilities:
 
   docs:
     services: []
-    tests: [test_docs_placeholder.py]
+    tests: [docs/test_doc_oracles.py]
     surfaces: [markdown]
     tier: docs
     notes: >-

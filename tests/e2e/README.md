@@ -14,13 +14,22 @@ runs in its own virtualenv with exactly three dependencies: `pytest`,
 | `lib/run_config.py` | CAPABILITIES → service list + pytest selection (runner decision owner) |
 | `lib/bootstrap.py` | Auth bootstrap + agent key handshake (login, instance-1, agent_endpoints, heartbeat) |
 | `lib/test_bootstrap.py` | Offline unit + fail-loud contract tests for `lib/bootstrap.py` |
+| `lib/api_contract.py` | API contract test helpers (dead agent endpoints, deadline polling, Redis RESP flush) |
+| `lib/migration_check.py` | Alembic upgrade/downgrade + model/migration zero-diff helper (reused by CI) |
 | `lib/env_gen.py` | Per-run env: project name, unique subnets, throwaway credentials |
 | `lib/test_runner_contract.py` | Contract tests pinning the runner (no bare compose `up`, plan, env) |
 | `lib/test_manifest.py` | Tests for the loader itself |
-| `pytest.ini` | Registers one marker per capability plus tier markers `container`, `vm`, `docs` |
+| `pytest.ini` | Registers one marker per capability plus tier markers `container`, `vm`, `docs` and `contract` |
 | `conftest.py` | `--capabilities` collection filter + session fixtures (`bootstrap`, `api_client`) |
 | `test_auth_bootstrap.py` | Auth bootstrap handshake tests (stack-backed, capability `auth`) |
-| `test_<capability>_placeholder.py` | Scaffolding no-ops (replaced as capabilities gain real suites) |
+| `test_api_<capability>.py` | Per-capability API contract tests (firewall, nat, dns, mail, vpn, qos, metrics) |
+| `test_sdk_live.py` | Live Python SDK create/list cycle (capability `cli`) |
+| `test_cli_live.py` | Live CLI invocations: login, list, create, auth failure (capability `cli`) |
+| `test_web_playwright.py` | Runs the real-stack Playwright project through compose nginx (capability `web`) |
+| `test_bootstrap_migrations.py` | alembic-from-empty first boot + model/migration zero-diff drift check |
+| `test_degradation.py` | Degradation contracts: unreachable node agent → 503, Redis kill + recovery |
+| `test_dhcp_placeholder.py` | The remaining placeholder — dhcp is a scope gap (no runtime) |
+| `docs/` | Doc-weakness oracles (3 capped), command allowlist, parity notes |
 | `reporting/run_report.py` | `<run_dir>/report.md` writer (summary + surfaces-exercised line) |
 | `reporting/junit_summary.py` | junit.xml → run report (counts + surfaces by capability/tier) |
 | `reporting/defect_writer.py` | Per-defect markdown with stable IDs (see its module docstring) |
