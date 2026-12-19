@@ -698,7 +698,7 @@ class LLMModel(Base):
     __tablename__ = "llm_models"
 
     id = Column(Integer, primary_key=True)
-    provider_id = Column(Integer, ForeignKey("llm_providers.id"), nullable=False)
+    provider_id = Column(Integer, ForeignKey("llm_providers.id", ondelete="CASCADE"), nullable=False)
     name = Column(String(100), nullable=False)  # model identifier, e.g. gpt-4, llama3.2
     display_name = Column(String(255), nullable=True)
     description = Column(Text, nullable=True)
@@ -1104,7 +1104,7 @@ class MailAlias(Base):
 
     id = Column(Integer, primary_key=True)
     domain_id = Column(Integer, ForeignKey("mail_domains.id", ondelete="CASCADE"), nullable=False, index=True)
-    source = Column(String(255), nullable=False)
+    source = Column(String(255), nullable=False, index=True)
     destination = Column(String(255), nullable=False)
     enabled = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)

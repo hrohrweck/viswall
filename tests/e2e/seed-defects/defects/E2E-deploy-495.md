@@ -4,7 +4,7 @@
 - Capability: deploy
 - Layer: migrations
 - Severity: blocker
-- Status: known
+- Status: refixed
 - Stack: hrohrweck/Automatic-testing @ 98441a0
 - Repro: `tests/e2e/.venv/bin/python -m pytest tests/e2e/test_bootstrap_migrations.py::test_model_migration_zero_diff -q`
 - Artifacts:
@@ -29,3 +29,4 @@ Add one reconciliation migration: recreate llm_models.provider_id with ondelete=
 ## Evidence
 
 - 2026-12-19T01:31:59+00:00 :: FAILED: New upgrade operations detected: remove_fk llm_models_provider_id_fkey (ondelete CASCADE), add_fk llm_models.provider_id, remove_index ix_mail_aliases_source, add_fk qos_policies.interface_id
+- 2026-12-19T09:05:00+00:00 :: REFIXED: reconciliation migration `c41d7e9b5a02` adds the `qos_policies.interface_id` FK (orphan-safe NULLing first); model alignment closes the other two deltas (`llm_models.provider_id` now declares `ondelete="CASCADE"` as the chain has it, `MailAlias.source` now declares `index=True` as the chain creates it). `alembic check` over the full chain reports zero operations; `test_model_migration_zero_diff` green.
