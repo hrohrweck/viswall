@@ -36,7 +36,7 @@ http {
     }
 
     upstream web_ui {
-        server web-ui:3000;
+        server web-ui:80;
     }
 
     upstream sogo {
@@ -84,9 +84,12 @@ http {
             root /var/www/certbot;
         }
 
-        # API Gateway - all /api/* routes
+        # API Gateway - all /api/* routes. No URI part in proxy_pass: the
+        # request URI is passed unchanged so /api/v1/... reaches the
+        # gateway, which mounts its routers at /api/v1 (a trailing slash
+        # here would strip the /api/ prefix and 404 every API call).
         location /api/ {
-            proxy_pass http://api_gateway/;
+            proxy_pass http://api_gateway;
             proxy_http_version 1.1;
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
