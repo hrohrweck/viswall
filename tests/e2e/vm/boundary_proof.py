@@ -599,8 +599,16 @@ def main() -> int:
         mark_phase("vm_facts")
 
         # ---- phase: deploy the real agent into the VM ----------------------
+        agent_src = REPO_ROOT / "services" / "firewall-service"
+        if not (agent_src / "viswall_firewall_agent").is_dir():
+            raise ProofError(
+                f"agent source not found at {agent_src} — the script expects "
+                "the repo layout (<repo>/tests/e2e/vm/...); an empty archive "
+                "would otherwise deploy a VM without the agent and fail later "
+                "at /health"
+            )
         pipe = (
-            f"tar czf - -C {shlex.quote(str(REPO_ROOT / 'services' / 'firewall-service'))} "
+            f"tar czf - -C {shlex.quote(str(agent_src))} "
             f"viswall_firewall_agent | {shlex.join(vm.ssh_base)} 'cat > /tmp/vw-agent.tgz'"
         )
         sh(["bash", "-c", pipe], timeout=120)
