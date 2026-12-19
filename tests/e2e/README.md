@@ -12,12 +12,15 @@ runs in its own virtualenv with exactly three dependencies: `pytest`,
 | `manifest.yaml` | Capability records: services, test files, surfaces, tier, notes |
 | `lib/manifest.py` | Manifest loader and validator (typed errors) |
 | `lib/run_config.py` | CAPABILITIES → service list + pytest selection (runner decision owner) |
+| `lib/bootstrap.py` | Auth bootstrap + agent key handshake (login, instance-1, agent_endpoints, heartbeat) |
+| `lib/test_bootstrap.py` | Offline unit + fail-loud contract tests for `lib/bootstrap.py` |
 | `lib/env_gen.py` | Per-run env: project name, unique subnets, throwaway credentials |
 | `lib/test_runner_contract.py` | Contract tests pinning the runner (no bare compose `up`, plan, env) |
 | `lib/test_manifest.py` | Tests for the loader itself |
 | `pytest.ini` | Registers one marker per capability plus tier markers `container`, `vm`, `docs` |
-| `conftest.py` | `--capabilities` collection filter |
-| `test_<capability>_placeholder.py` | Scaffolding no-ops (replaced by T8/T9/T12/T13) |
+| `conftest.py` | `--capabilities` collection filter + session fixtures (`bootstrap`, `api_client`) |
+| `test_auth_bootstrap.py` | Auth bootstrap handshake tests (stack-backed, capability `auth`) |
+| `test_<capability>_placeholder.py` | Scaffolding no-ops (replaced as capabilities gain real suites) |
 | `reporting/run_report.py` | `<run_dir>/report.md` writer (summary + surfaces-exercised line) |
 | `reporting/junit_summary.py` | junit.xml → run report (counts + surfaces by capability/tier) |
 | `reporting/defect_writer.py` | Per-defect markdown with stable IDs (see its module docstring) |
@@ -109,8 +112,8 @@ credentials:
 |---|---|
 | `E2E_BASE_URL` | api-gateway root, e.g. `http://127.0.0.1:37249` (`/health` lives here) |
 | `E2E_API_URL` | REST root: `$E2E_BASE_URL/api/v1` |
-| `E2E_WEB_URL` | web-ui direct origin (HTTP) |
-| `E2E_HTTPS_URL` | nginx origin (HTTPS, self-signed run cert — disable TLS verification) |
+| `E2E_WEB_URL` | web-ui direct origin (HTTP) — only when `web-ui` is booted (smoke; capabilities listing it) |
+| `E2E_HTTPS_URL` | nginx origin (HTTPS, self-signed run cert — disable TLS verification) — only when `nginx` is booted |
 | `E2E_ADMIN_USERNAME` / `E2E_ADMIN_PASSWORD` / `E2E_ADMIN_EMAIL` | first-boot superadmin (api-gateway bootstrap; fresh per run) |
 | `E2E_RUN_DIR` | absolute run dir (artifacts go here) |
 | `E2E_STACK_ID` / `E2E_COMMIT` | compose project name / working-tree commit |
@@ -136,7 +139,7 @@ tests/e2e/.venv/bin/pip install pytest pyyaml httpx
 ## Running (without the runner)
 
 ```bash
-# Everything (placeholders + manifest loader + runner contract tests)
+# Everything (manifest loader + runner contract + bootstrap units)
 tests/e2e/.venv/bin/python -m pytest tests/e2e
 
 # One capability
@@ -150,6 +153,64 @@ tests/e2e/.venv/bin/python -m pytest tests/e2e -m vm
 `--capabilities` (conftest) filters collection by capability markers and
 rejects unknown capability names; `-m` is stock pytest marker filtering.
 Container-tier tests need the stack — use `make e2e` for those.
+
+### Offline vs stack-backed (fail loud, never skip)
+
+Stack-backed tests (the `container` tier marker) raise `BootstrapError`
+at fixture setup when the `E2E_*` environment is missing — they never
+`pytest.skip`. A plain `pytest tests/e2e` therefore goes red without a
+stack on purpose: a broken runner environment must abort the run, not
+silently vanish it (the creds-absent skip in `tests/post_deploy/smoke.py`
+is the anti-pattern). To run the offline suite green:
+
+```bash
+tests/e2e/.venv/bin/python -m pytest tests/e2e -q -m "not container"
+```
+
+The runner always selects the stack tests (`-m container` for smoke,
+`--capabilities …` otherwise) and always exports the full `E2E_*`
+contract, so nothing is ever deselected inside `make e2e`.
+
+## Bootstrap API and session fixtures (lib/bootstrap.py)
+
+The handshake every capability suite builds on, in order (routes are
+gateway-relative under `E2E_API_URL`):
+
+1. `bootstrap_admin(api_url, username, password, email=None)` —
+   `POST /auth/login` with the first-boot admin the api-gateway created
+   from `ADMIN_USERNAME`/`ADMIN_PASSWORD` (users-table-empty gate);
+   returns the JWT. Empty/missing credentials or a rejected login raise
+   `BootstrapError` naming the `E2E_ADMIN_*` variable.
+2. `ensure_instance(api_url, token, api_key, *, name, hostname,
+   capabilities)` — `GET /instances`; empty → `POST /instances` with the
+   chosen `api_key` (lands as id 1, the id the compose agents hardcode
+   via `INSTANCE_ID`), confirmed via `GET /instances/1/api-key`. Exactly
+   one pre-existing instance with id 1 and the SAME key is reused;
+   mismatch or extra instances raise `BootstrapError`.
+3. `set_agent_endpoints(api_url, token, instance_id, endpoints)` —
+   `PATCH /instances/{id}` with `config.agent_endpoints` (merged over the
+   current config), verified by `GET /instances/{id}`.
+4. `wait_for_heartbeat(api_url, token, instance_id, api_key)` —
+   `POST /instances/{id}/heartbeat` with the api_key in the body (agent
+   handshake, no JWT), then bounded polling until status flips to
+   `active` and `last_seen` advances. No fixed sleeps.
+5. `bootstrap(env=None)` — the convenience wrapper reading the `E2E_*`
+   contract (defaults to `os.environ`); missing `E2E_API_URL` /
+   `E2E_ADMIN_USERNAME` / `E2E_ADMIN_PASSWORD` raise `BootstrapError`
+   naming the variable. Returns a `BootstrapSession`
+   (api_url, token, instance, api_key).
+
+The instance api_key resolves as `E2E_INSTANCE_API_KEY` if exported,
+else `INSTANCE_API_KEY` from the run env file `$E2E_RUN_DIR/env` (the
+value the compose agents interpolate, so booted agents and instance 1
+share one key), else a generated throwaway `vis_e2e_*`.
+
+Session fixtures (conftest.py), for T8–T13:
+
+- `bootstrap` — one `BootstrapSession` per run (the full handshake above).
+- `api_client` — `httpx.Client` on `E2E_API_URL` with the admin Bearer
+  token attached; use gateway-relative paths:
+  `api_client.get("/instances")`.
 
 ## Manifest validation
 

@@ -11,12 +11,15 @@
 capabilities:
   auth:
     services: [api-gateway, postgres, redis]
-    tests: [test_auth_placeholder.py]
+    tests: [test_auth_bootstrap.py]
     surfaces: [api]
     tier: container
     notes: >-
-      Login, JWT issuance, refresh and RBAC via the api-gateway auth
-      endpoints; Postgres stores users, Redis holds sessions.
+      First-admin login, JWT issuance and RBAC via the api-gateway auth
+      endpoints, plus the E2E bootstrap handshake: instance-1 enrollment
+      with a chosen api_key, agent_endpoints PATCH and the agent
+      heartbeat key handshake. Postgres stores users, Redis holds
+      sessions.
 
   firewall:
     services: [firewall-service, api-gateway]

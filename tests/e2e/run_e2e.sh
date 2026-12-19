@@ -381,13 +381,16 @@ export E2E_RUN_DIR="$RUN_DIR" E2E_STACK_ID="$COMPOSE_PROJECT_NAME" E2E_COMMIT="$
 export E2E_DOMAIN="$DOMAIN" E2E_IMAGE_SOURCE="$E2E_IMAGE_SOURCE"
 export E2E_ADMIN_USERNAME="$ADMIN_USERNAME" E2E_ADMIN_PASSWORD="$ADMIN_PASSWORD" E2E_ADMIN_EMAIL="$ADMIN_EMAIL"
 if [ "${#SERVICES_ARR[@]}" -gt 0 ]; then
+  # Base services back every non-docs run, so these ports always exist;
+  # WEB/HTTPS ports exist only when web-ui/nginx boot (capability runs
+  # select service subsets - auth boots neither).
   export E2E_BASE_URL="http://127.0.0.1:${E2E_PORT_API}"
   export E2E_API_URL="http://127.0.0.1:${E2E_PORT_API}/api/v1"
-  export E2E_WEB_URL="http://127.0.0.1:${E2E_PORT_WEB}"
-  export E2E_HTTPS_URL="https://127.0.0.1:${E2E_PORT_HTTPS}"
   export E2E_DB_URL="postgresql+asyncpg://viswall:${DB_PASSWORD}@127.0.0.1:${E2E_PORT_POSTGRES}/viswall"
   export E2E_REDIS_URL="redis://127.0.0.1:${E2E_PORT_REDIS}/0"
 fi
+[ -n "${E2E_PORT_WEB:-}" ] && export E2E_WEB_URL="http://127.0.0.1:${E2E_PORT_WEB}"
+[ -n "${E2E_PORT_HTTPS:-}" ] && export E2E_HTTPS_URL="https://127.0.0.1:${E2E_PORT_HTTPS}"
 
 TEST_START=$SECONDS
 log "pytest: ${PYTEST_ARGS[*]}"

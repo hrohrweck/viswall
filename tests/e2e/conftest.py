@@ -1,14 +1,17 @@
-"""E2E suite conftest: --capabilities collection filter.
+"""E2E suite conftest: --capabilities collection filter and the stack
+session fixtures (bootstrap handshake + authenticated api client).
 
---capabilities takes a comma-separated list of capability names (matching
-manifest.yaml / lib/manifest.py) and keeps only tests carrying at least
-one of those capability markers. Without the option everything is
-collected.
+The fixtures fail loud: with the E2E_* runner environment missing,
+bootstrap() raises BootstrapError at fixture setup and the run goes red
+- never a skip. Plain offline runs deselect the container tier with
+`-m "not container"` (see README).
 """
 from __future__ import annotations
 
+import httpx
 import pytest
 
+from lib import bootstrap as bootstrap_lib
 from lib.manifest import KNOWN_CAPABILITIES
 
 
@@ -23,6 +26,30 @@ def pytest_addoption(parser: pytest.Parser) -> None:
             "'firewall,dns'. Names must exist in manifest.yaml."
         ),
     )
+
+
+@pytest.fixture(scope="session")
+def bootstrap() -> bootstrap_lib.BootstrapSession:
+    """The full E2E handshake against the composed stack, done once:
+
+    first-admin login (POST /auth/login), instance-1 enrollment with the
+    run's api key (POST /instances + GET /instances/1/api-key check) and
+    the agent_endpoints PATCH - see lib/bootstrap.py.
+    """
+    return bootstrap_lib.bootstrap()
+
+
+@pytest.fixture(scope="session")
+def api_client(bootstrap: bootstrap_lib.BootstrapSession):
+    """httpx.Client on E2E_API_URL with the admin Bearer token attached;
+    requests use gateway-relative paths, e.g. api_client.get("/instances")."""
+    client = httpx.Client(
+        base_url=bootstrap.api_url.rstrip("/") + "/",
+        headers={"Authorization": f"Bearer {bootstrap.token}"},
+        timeout=bootstrap_lib.REQUEST_TIMEOUT,
+    )
+    yield client
+    client.close()
 
 
 def pytest_collection_modifyitems(

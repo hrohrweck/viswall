@@ -264,7 +264,7 @@ def test_env_gen_avoid_rotates_subnets() -> None:
 
 _JUNIT_TEMPLATE = """<?xml version="1.0" encoding="utf-8"?><testsuites>
 <testsuite name="pytest" errors="0" failures="1" skipped="0" tests="3" time="0.1">
-<testcase classname="test_auth_placeholder" name="test_auth_capability_placeholder" time="0.01"/>
+<testcase classname="test_auth_bootstrap" name="test_admin_login_returns_workable_token" time="0.01"/>
 <testcase classname="test_web_placeholder" name="test_web_capability_placeholder" time="0.02">
 <failure message="assert 502 == 200">boom</failure></testcase>
 <testcase classname="lib.test_manifest" name="test_service_names" time="0.03"/>
