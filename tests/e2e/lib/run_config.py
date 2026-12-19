@@ -14,8 +14,13 @@ Rules:
   non-docs run: the gateway needs the database, redis and the deterministic
   OLLAMA stub.
 - vm-tier capabilities (privileged host-network agents: firewall, vpn, ...)
-  are refused with a named error — this runner boots the container tier
-  only (see docs/vm-tier-feasibility.md for the vm-tier plan).
+  boot the container tier only: their manifest agent services are never
+  started (FORBIDDEN_SERVICES) and their selection adds ``-m container`` so
+  ONLY their container-tier contract tests run - the enforcement tests
+  (``vm`` marker) are excluded until the vm tier lands (see
+  docs/vm-tier-feasibility.md). A vm-tier capability that is a scope gap
+  with no runtime (dhcp) is still refused: there is nothing to boot and no
+  container-tier test to run.
 - A docs-only run needs no stack at all.
 """
 from __future__ import annotations
@@ -67,6 +72,7 @@ class Selection:
     capabilities: tuple[str, ...]  # () for the smoke default
     services: tuple[str, ...]
     pytest_args: tuple[str, ...]
+    notes: tuple[str, ...] = ()  # runner-facing caveats, printed to stderr
 
 
 def _manifest_capabilities() -> dict:
@@ -91,17 +97,24 @@ def select(capabilities: str) -> Selection:
         )
 
     records = _manifest_capabilities()
-    vm_caps = [name for name in wanted if records[name].tier == "vm"]
-    if vm_caps:
+    gap_caps = [
+        name for name in wanted if records[name].tier == "vm" and records[name].gap
+    ]
+    if gap_caps:
         raise RunnerTierError(
-            f"vm-tier capabilities {vm_caps} need privileged host-network "
-            "agents; this runner boots the container tier only "
-            "(see tests/e2e/docs/vm-tier-feasibility.md)"
+            f"vm-tier capabilities {gap_caps} are scope gaps: no backing "
+            "runtime and no container-tier tests exist for them "
+            "(see tests/e2e/manifest.yaml)"
         )
+    vm_caps = [name for name in wanted if records[name].tier == "vm"]
 
     services: list[str] = list(BASE_SERVICES)
     for name in wanted:
         for service in records[name].services:
+            # vm-tier agent services are dropped by design; the same
+            # service from a container-tier capability is still an error.
+            if service in FORBIDDEN_SERVICES and records[name].tier == "vm":
+                continue
             if service not in services:
                 services.append(service)
     forbidden = sorted(set(services) & FORBIDDEN_SERVICES)
@@ -111,8 +124,21 @@ def select(capabilities: str) -> Selection:
         )
     if all(records[name].tier == "docs" for name in wanted):
         services = []
+
+    pytest_args: tuple[str, ...] = ("--capabilities", ",".join(wanted))
+    notes: tuple[str, ...] = ()
+    if vm_caps:
+        # vm-marker enforcement tests need the vm tier; -m container keeps
+        # this run to the gateway contract tests.
+        pytest_args = pytest_args + ("-m", "container")
+        notes = (
+            "vm-tier capabilities %s: enforcement tests (vm marker) are "
+            "excluded - container-tier contract tests only; the vm tier "
+            "plan lives in tests/e2e/docs/vm-tier-feasibility.md"
+            % ",".join(vm_caps),
+        )
     return Selection(
-        tuple(wanted), tuple(services), ("--capabilities", ",".join(wanted))
+        tuple(wanted), tuple(services), pytest_args, notes
     )
 
 
@@ -120,6 +146,8 @@ def _emit(selection: Selection) -> None:
     print(f"SELECTED_CAPS={','.join(selection.capabilities)}")
     print(f"SERVICES={' '.join(selection.services)}")
     print(f"PYTEST_ARGS={' '.join(selection.pytest_args)}")
+    for note in selection.notes:
+        print(f"NOTE: {note}", file=sys.stderr)
 
 
 def main(argv: list[str]) -> int:

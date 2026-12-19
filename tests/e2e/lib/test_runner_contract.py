@@ -16,7 +16,10 @@ lib/run_config.py:
    is unique across two runs and rotates subnets when they are taken.
 4. run_config unit checks: smoke selects the default container-tier stack
    and ``-m container``; capability lists select base services plus the
-   manifest services; vm-tier capabilities are refused with a named error.
+   manifest services; vm-tier capabilities boot the base platform only
+   (their forbidden agent services never start) and add ``-m container``
+   so only contract-tier tests run, with a note referencing the vm-tier
+   plan; gap capabilities (dhcp) are refused with a named error.
 """
 from __future__ import annotations
 
@@ -182,10 +185,30 @@ def test_plan_capability_selection() -> None:
     assert "--capabilities auth,dns" in out, out
 
 
-def test_plan_refuses_vm_tier_capabilities() -> None:
+def test_plan_vm_tier_capability_runs_contract_tier_only() -> None:
     proc = _run_plan("firewall")
+    assert proc.returncode == 0, proc.stderr
+    out = proc.stdout
+    up = _compose_up_line(out)
+    # base platform only: the forbidden firewall-service agent never boots
+    assert set(_services_after_up(up)) == {
+        "postgres",
+        "redis",
+        "api-gateway",
+        "fake-ollama",
+    }, out
+    assert "--capabilities firewall -m container" in out, out
+    # the vm-marker exclusion is called out, pointing at the vm-tier plan
+    combined = proc.stderr + proc.stdout
+    assert "vm marker" in combined.lower(), combined
+    assert "vm-tier-feasibility" in combined, combined
+
+
+def test_plan_refuses_vm_tier_gap_capability() -> None:
+    proc = _run_plan("dhcp")
     assert proc.returncode != 0
-    assert "vm" in (proc.stderr + proc.stdout).lower()
+    combined = (proc.stderr + proc.stdout).lower()
+    assert "gap" in combined
 
 
 # --------------------------------------------------------------------------
@@ -339,11 +362,40 @@ def test_run_config_docs_only_needs_no_stack() -> None:
     assert select("docs").services == ()
 
 
-def test_run_config_refuses_vm_tier() -> None:
+def test_run_config_vm_tier_selects_contract_tier() -> None:
+    from lib.run_config import select
+
+    result = select("auth,firewall")
+    # forbidden agent services of vm-tier capabilities never boot
+    assert set(result.services) == {
+        "postgres",
+        "redis",
+        "api-gateway",
+        "fake-ollama",
+    }
+    assert result.pytest_args == ("--capabilities", "auth,firewall", "-m", "container")
+    assert result.notes and "vm marker" in " ".join(result.notes).lower()
+    assert "vm-tier-feasibility" in " ".join(result.notes)
+
+
+def test_run_config_vm_tier_capability_without_agents() -> None:
+    from lib.run_config import select
+
+    # qos lists only the forbidden firewall-service: base platform remains
+    for cap in ("qos", "vpn", "nat"):
+        assert set(select(cap).services) == {
+            "postgres",
+            "redis",
+            "api-gateway",
+            "fake-ollama",
+        }, cap
+
+
+def test_run_config_refuses_vm_tier_gap() -> None:
     from lib.run_config import RunnerTierError, select
 
-    with pytest.raises(RunnerTierError, match="firewall"):
-        select("auth,firewall")
+    with pytest.raises(RunnerTierError, match="dhcp.*gap|gap.*dhcp"):
+        select("dhcp")
 
 
 def test_run_config_rejects_unknown_capability() -> None:
