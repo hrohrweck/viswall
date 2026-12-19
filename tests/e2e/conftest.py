@@ -3,8 +3,8 @@ session fixtures (bootstrap handshake + authenticated api client).
 
 The fixtures fail loud: with the E2E_* runner environment missing,
 bootstrap() raises BootstrapError at fixture setup and the run goes red
-- never a skip. Plain offline runs deselect the container tier with
-`-m "not container"` (see README).
+- never a skip. Plain offline runs deselect both stack tiers with
+`-m "not container and not vm"` (see README).
 """
 from __future__ import annotations
 

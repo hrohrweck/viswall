@@ -1,3 +1,6 @@
+# allow: SIZE_OK — one pinned contract suite over shared helpers (static
+# scan, plan runner, junit fixture): every test pins the same runner from a
+# different angle; splitting would duplicate the helpers.
 """Contract tests for the E2E runner harness.
 
 Pinned contract, written red-first against run_e2e.sh, lib/env_gen.py and
@@ -20,6 +23,13 @@ lib/run_config.py:
    (their forbidden agent services never start) and add ``-m container``
    so only contract-tier tests run, with a note referencing the vm-tier
    plan; gap capabilities (dhcp) are refused with a named error.
+5. E2E_TIER=vm selection: vm-tier capabilities boot the base platform and
+   run ``--capabilities <caps> -m vm`` with a note naming the VM factory
+   and the one-VM-at-a-time resource rule; no capabilities runs every
+   vm-marked test; container-tier, docs and smoke selections are refused
+   with named errors (they would collect nothing); gap and unknown
+   capabilities and unknown tiers are refused the same way as at the
+   container tier.
 """
 from __future__ import annotations
 
@@ -120,7 +130,11 @@ def test_no_bare_compose_up_anywhere() -> None:
 # --------------------------------------------------------------------------
 
 
-def _run_plan(capabilities: str | None = None, plan_env: str = "0") -> subprocess.CompletedProcess:
+def _run_plan(
+    capabilities: str | None = None,
+    plan_env: str = "0",
+    tier: str | None = None,
+) -> subprocess.CompletedProcess:
     env = {
         "PATH": os.environ["PATH"],
         "HOME": os.environ.get("HOME", "/nonexistent"),
@@ -128,6 +142,8 @@ def _run_plan(capabilities: str | None = None, plan_env: str = "0") -> subproces
     }
     if capabilities is not None:
         env["CAPABILITIES"] = capabilities
+    if tier is not None:
+        env["E2E_TIER"] = tier
     return subprocess.run(
         [str(RUNNER), "--plan"],
         cwd=REPO_ROOT,
@@ -403,3 +419,112 @@ def test_run_config_rejects_unknown_capability() -> None:
 
     with pytest.raises(RunnerCapabilityError, match="nope"):
         select("nope")
+
+
+# --------------------------------------------------------------------------
+# E2E_TIER=vm selection (see module docstring section 5)
+# --------------------------------------------------------------------------
+
+BASE_PLATFORM = {
+    "postgres",
+    "redis",
+    "api-gateway",
+    "fake-ollama",
+}
+
+
+def test_run_config_vm_tier_selection() -> None:
+    from lib.run_config import select
+
+    result = select("firewall", tier="vm")
+    assert set(result.services) == BASE_PLATFORM
+    assert result.pytest_args == ("--capabilities", "firewall", "-m", "vm")
+    notes = " ".join(result.notes)
+    assert "vm_factory" in notes, notes
+    assert "one VM at a time" in notes, notes
+
+
+def test_run_config_vm_tier_multiple_caps() -> None:
+    from lib.run_config import select
+
+    result = select("firewall,qos,vpn", tier="vm")
+    # qos/vpn list only forbidden agent services: base platform remains
+    assert set(result.services) == BASE_PLATFORM
+    assert result.pytest_args == (
+        "--capabilities", "firewall,qos,vpn", "-m", "vm",
+    )
+
+
+def test_run_config_vm_tier_all_vm_tests() -> None:
+    from lib.run_config import select
+
+    result = select("", tier="vm")
+    assert set(result.services) == BASE_PLATFORM
+    assert result.pytest_args == ("-m", "vm")
+    assert result.notes
+
+
+def test_run_config_vm_tier_rejects_container_capability() -> None:
+    from lib.run_config import RunnerTierError, select
+
+    with pytest.raises(RunnerTierError, match="auth.*not vm-tier"):
+        select("auth", tier="vm")
+    with pytest.raises(RunnerTierError, match="auth.*not vm-tier"):
+        select("auth,firewall", tier="vm")
+
+
+def test_run_config_vm_tier_rejects_docs() -> None:
+    from lib.run_config import RunnerTierError, select
+
+    with pytest.raises(RunnerTierError, match="docs.*not vm-tier"):
+        select("docs", tier="vm")
+
+
+def test_run_config_vm_tier_rejects_smoke() -> None:
+    from lib.run_config import RunnerTierError, select
+
+    with pytest.raises(RunnerTierError, match="smoke"):
+        select("smoke", tier="vm")
+
+
+def test_run_config_vm_tier_gap_still_refused() -> None:
+    from lib.run_config import RunnerTierError, select
+
+    with pytest.raises(RunnerTierError, match="dhcp.*gap|gap.*dhcp"):
+        select("dhcp", tier="vm")
+
+
+def test_run_config_rejects_unknown_tier() -> None:
+    from lib.run_config import RunnerTierError, select
+
+    with pytest.raises(RunnerTierError, match="unknown E2E_TIER"):
+        select("firewall", tier="bogus")
+
+
+def test_plan_vm_tier_selection() -> None:
+    proc = _run_plan("firewall", tier="vm")
+    assert proc.returncode == 0, proc.stderr
+    out = proc.stdout
+    up = _compose_up_line(out)
+    # base platform only — the agent under test lives in a QEMU VM, not compose
+    assert set(_services_after_up(up)) == BASE_PLATFORM, out
+    assert "--capabilities firewall -m vm" in out, out
+    combined = proc.stderr + proc.stdout
+    assert "vm_factory" in combined, combined
+    assert "one VM at a time" in combined, combined
+
+
+def test_plan_vm_tier_no_capabilities() -> None:
+    proc = _run_plan(tier="vm")
+    assert proc.returncode == 0, proc.stderr
+    out = proc.stdout
+    up = _compose_up_line(out)
+    assert set(_services_after_up(up)) == BASE_PLATFORM, out
+    assert "-m vm" in out, out
+
+
+def test_plan_vm_tier_refuses_container_capability() -> None:
+    proc = _run_plan("auth", tier="vm")
+    assert proc.returncode != 0
+    combined = (proc.stderr + proc.stdout).lower()
+    assert "not vm-tier" in combined, combined

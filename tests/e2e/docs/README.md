@@ -10,7 +10,7 @@ docs always produce the same findings.
 ```bash
 make e2e CAPABILITIES=docs                       # via the runner (no stack)
 tests/e2e/.venv/bin/python -m pytest tests/e2e/docs -v
-tests/e2e/.venv/bin/python -m pytest tests/e2e -q -m "not container"
+tests/e2e/.venv/bin/python -m pytest tests/e2e -q -m "not container and not vm"
 ```
 
 All tests carry the `docs` marker (capability + tier — one name in

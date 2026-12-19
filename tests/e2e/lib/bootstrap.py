@@ -373,7 +373,8 @@ def bootstrap(env: dict[str, str] | None = None) -> BootstrapSession:
     if not api_url:
         raise BootstrapError(
             "missing E2E_API_URL - stack-backed tests run through `make e2e` "
-            "(tests/e2e/README.md); plain offline runs use -m 'not container'"
+            "(tests/e2e/README.md); plain offline runs use "
+            "-m 'not container and not vm'"
         )
     if not username:
         raise BootstrapError(

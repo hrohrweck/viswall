@@ -7,7 +7,8 @@ tests here pin each observable of that sequence.
 
 Fail-loud contract: with the E2E_* environment missing, the fixtures
 raise BootstrapError and the run goes red - never a skip. Plain offline
-runs deselect this tier with `-m "not container"` (see README).
+runs deselect both stack tiers with `-m "not container and not vm"`
+(see README).
 """
 from __future__ import annotations
 

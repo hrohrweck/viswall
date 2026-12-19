@@ -29,6 +29,9 @@ runs in its own virtualenv with exactly three dependencies: `pytest`,
 | `test_bootstrap_migrations.py` | alembic-from-empty first boot + model/migration zero-diff drift check |
 | `test_degradation.py` | Degradation contracts: unreachable node agent → 503, Redis kill + recovery |
 | `test_dhcp_placeholder.py` | The remaining placeholder — dhcp is a scope gap (no runtime) |
+| `vm/boundary_proof.py` | T14 frozen evidence artifact: one-VM packet-level enforcement proof (standalone script) |
+| `vm/vm_factory.py` | T15 VM tier factory: disposable QEMU/KVM VMs + agent deploy + snapshot/rollback (stdlib-only, + CLI) |
+| `vm/factory_selftest.py` | Factory self-test: concurrency, isolation, byte-identical rollback, teardown proof (KVM needed, not a pytest module) |
 | `docs/` | Doc-weakness oracles (3 capped), command allowlist, parity notes |
 | `reporting/run_report.py` | `<run_dir>/report.md` writer (summary + surfaces-exercised line) |
 | `reporting/junit_summary.py` | junit.xml → run report (counts + surfaces by capability/tier) |
@@ -48,6 +51,7 @@ gap**, the `dhcp-service` is commented out of
 make e2e                      # smoke: default container-tier stack + `-m container`
 make e2e CAPABILITIES=auth,dns
 make e2e CAPABILITIES=docs    # docs-only: no stack is booted
+make e2e E2E_TIER=vm CAPABILITIES=firewall   # VM tier: `-m vm` + base platform
 make e2e E2E_PLAN=1           # dry run: print the resolved config, start nothing
 make e2e E2E_IMAGE_SOURCE=ghcr
 ```
@@ -73,9 +77,23 @@ smoke) — a bare compose `up` is never used anywhere under `tests/e2e/`
 the privileged host-network agents (`firewall-service`, `vpn-service`,
 `node-agent`) and `ollama`/`ollama-pull`. nginx's `disabled` profile and
 mail-service's `mail` profile are handled by naming the services
-explicitly. vm-tier capabilities (`firewall`, `nat`, `vpn`, `qos`,
-`dhcp`) are refused with a named error — this runner boots the container
-tier only (see `docs/vm-tier-feasibility.md`).
+explicitly. nginx's `disabled` profile and mail-service's `mail` profile
+are handled by naming the services explicitly.
+
+**Tier selection (`E2E_TIER`, default `container`).** Without it (or with
+`container`) vm-tier capabilities (`firewall`, `nat`, `vpn`, `qos`) boot
+the base platform only and run their container-tier contract tests
+(`--capabilities <cap> -m container`) — the enforcement tests are
+excluded, with a NOTE pointing at `docs/vm-tier-feasibility.md`; the gap
+capability `dhcp` is refused with a named error. With `E2E_TIER=vm` the
+runner boots the base platform and runs the vm-marker enforcement tests
+(`--capabilities <caps> -m vm`; no CAPABILITIES → every vm-marked test):
+the agents under test live in disposable QEMU/KVM VMs booted per test by
+`vm/vm_factory.py`, never in compose (the privileged host-network
+services stay forbidden). Container-tier, docs and `smoke` selections are
+refused with named errors at the vm tier — they have no vm-marked tests
+and would collect nothing. The NOTE printed for every vm-tier selection
+names the factory and the resource rule (one VM at a time).
 
 Health is gated by bounded polling (default deadline 240s, 2s interval,
 no fixed sleeps): postgres `pg_isready`, redis `redis-cli ping`,
@@ -161,7 +179,9 @@ tests/e2e/.venv/bin/python -m pytest tests/e2e -m vm
 
 `--capabilities` (conftest) filters collection by capability markers and
 rejects unknown capability names; `-m` is stock pytest marker filtering.
-Container-tier tests need the stack — use `make e2e` for those.
+Container-tier tests need the stack — use `make e2e` for those. vm-tier
+tests need KVM plus the cached cloud image — use `make e2e E2E_TIER=vm`
+(see the VM factory below).
 
 ### Offline vs stack-backed (fail loud, never skip)
 
@@ -170,15 +190,80 @@ at fixture setup when the `E2E_*` environment is missing — they never
 `pytest.skip`. A plain `pytest tests/e2e` therefore goes red without a
 stack on purpose: a broken runner environment must abort the run, not
 silently vanish it (the creds-absent skip in `tests/post_deploy/smoke.py`
-is the anti-pattern). To run the offline suite green:
+is the anti-pattern). The same fail-loud rule applies to the `vm` tier:
+vm-marked tests boot real VMs and need `/dev/kvm` (they are never
+skipped, either). To run the offline suite green, exclude BOTH stack
+tiers:
 
 ```bash
-tests/e2e/.venv/bin/python -m pytest tests/e2e -q -m "not container"
+tests/e2e/.venv/bin/python -m pytest tests/e2e -q -m "not container and not vm"
 ```
 
+(The only vm-marked test today is the offline dhcp placeholder, so the
+old `-m "not container"` still passes; once T16 adds real vm-tier tests
+it would collect KVM-needing VM boots in an offline run — hence the
+two-tier exclusion.)
+
 The runner always selects the stack tests (`-m container` for smoke,
-`--capabilities …` otherwise) and always exports the full `E2E_*`
-contract, so nothing is ever deselected inside `make e2e`.
+`--capabilities …` otherwise, `-m vm` at the vm tier) and always exports
+the full `E2E_*` contract, so nothing is ever deselected inside
+`make e2e`.
+
+## VM tier factory (`vm/vm_factory.py`, T15)
+
+`tests/e2e/vm/vm_factory.py` is the reusable harness every vm-marked test
+builds on (stdlib-only host side). `boundary_proof.py` stays standalone —
+it is the frozen T14 evidence artifact; the factory carries the same
+machinery forward.
+
+- **`VmFactory(cache_dir, work_root, memory_mib, smp, disk_gb,
+  name_prefix, keep_on_failure, boot_timeout)`** — `create(extra_ports=…)`
+  boots a disposable Ubuntu noble VM (own kernel, systemd PID 1) from the
+  cached base image (`~/.cache/viswall-e2e/vm/`, downloaded once),
+  returns a handle; also a context manager that destroys on exit.
+  `work_root` defaults to `$E2E_RUN_DIR/vm` (runner context), else the
+  gitignored `tests/e2e/runs/`, else `tempfile.mkdtemp`.
+- **`VmHandle`** — `ssh(cmd)` / `sudo(cmd)`, `wait_ready()` (bounded
+  SSH + cloud-init probe poll), `deploy_firewall_agent()` (real
+  `services/firewall-service` over tar+ssh, venv pip, systemd unit,
+  `VALIDATION_MODE=0`, per-VM random `INSTANCE_API_KEY`),
+  `nft_table()` (`nft list table inet viswall`, `''` when absent),
+  `snapshot(name)` / `rollback(name)`, `destroy()` (idempotent),
+  `host_port(guest)` for extra forwarded ports.
+- **`FirewallAgent`** — `apply_ruleset(rules, nat_rules, routing_rules)`
+  posting the real `/firewall/apply` with `X-Instance-Key` (asserts
+  `applied: true`, `validation_mode: false`, `errors: []`).
+- **Port claiming (the T14 TOCTOU fix)**: candidates are held as bound
+  LISTEN sockets until qemu starts; a qemu bind failure retries with
+  fresh ports; after start each port is verified owned by this VM's qemu
+  pid via `/proc/net/tcp` + `/proc/<pid>/fd`. The factory is
+  thread-safe; concurrent `create()` calls claim disjoint ports.
+- **Snapshot/rollback**: `snapshot` powers the guest off, takes a
+  `qemu-img snapshot -c` on the per-run overlay and restarts on the same
+  overlay+seed; `rollback` applies the snapshot (`-a`), restarts, and
+  re-applies the recorded ruleset through the agent API (the netfilter
+  table is kernel runtime state a reboot discards) — then asserts
+  `nft list table inet viswall` is byte-identical to the snapshot-time
+  text (the renderer is deterministic). Disk state itself is fully
+  reverted (overlay-level).
+- **Teardown guarantee**: `destroy()` = SIGTERM → bounded wait → SIGKILL
+  → sweep by run id → assert zero qemu processes reference it → remove
+  the whole run dir. `keep_on_failure=True` keeps the run dir for
+  diagnostics while still killing the VM.
+- **Self-test** (NOT a pytest module; needs KVM + ~4 GiB free RAM):
+
+  ```bash
+  python3 tests/e2e/vm/factory_selftest.py           # ~3 min, prints PASS
+  python3 tests/e2e/vm/factory_selftest.py --memory 1536 --smp 1  # small host
+  python3 tests/e2e/vm/vm_factory.py preflight       # tools/KVM/image check
+  python3 tests/e2e/vm/vm_factory.py boot --keep     # one VM, manual inspect
+  ```
+
+  It proves: two VMs created concurrently (threads) never interfere;
+  a rule applied on VM A leaves VM B's table untouched; snapshot →
+  mutate → rollback restores a byte-identical table and disk state;
+  teardown leaves zero qemu processes and no run dirs. Evidence JSON
+  lands in `runs/vm-selftest-*.evidence.json` (gitignored).
 
 ## Bootstrap API and session fixtures (lib/bootstrap.py)
 

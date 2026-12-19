@@ -17,7 +17,8 @@ create_all (which never writes an alembic_version row):
      and fails the run.
 
 Missing E2E_* environment raises lib.bootstrap.BootstrapError - never a
-skip. Offline runs deselect this tier with -m "not container".
+skip. Offline runs deselect both stack tiers with
+-m "not container and not vm".
 """
 from __future__ import annotations
 
@@ -43,7 +44,8 @@ def _env(name: str) -> str:
     if not value:
         raise BootstrapError(
             f"missing {name} - stack-backed tests run through `make e2e` "
-            "(tests/e2e/README.md); plain offline runs use -m 'not container'"
+            "(tests/e2e/README.md); plain offline runs use "
+            "-m 'not container and not vm'"
         )
     return value
 

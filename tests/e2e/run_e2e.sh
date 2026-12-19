@@ -19,6 +19,9 @@
 # Environment:
 #   CAPABILITIES        comma list, or "smoke" (default): boot the default
 #                       container-tier stack and run `-m container`
+#   E2E_TIER            container (default) | vm — vm boots the base platform
+#                       only and runs the vm-marker enforcement tests
+#                       (disposable QEMU/KVM VMs per test via vm/vm_factory.py)
 #   E2E_PLAN=1|--plan   dry run: print the resolved config, start nothing
 #   E2E_IMAGE_SOURCE    source (default, build from the working tree) | ghcr
 #                       (pull api-gateway/web-ui from ghcr.io/hrohrweck/viswall)
@@ -38,6 +41,7 @@ COMPOSE_E2E="deployments/docker/docker-compose.e2e.yml"
 CERTS_DIR_NAME="certs"
 
 CAPABILITIES="${CAPABILITIES:-}"
+E2E_TIER="${E2E_TIER:-container}"
 E2E_IMAGE_SOURCE="${E2E_IMAGE_SOURCE:-source}"
 E2E_IMAGE_TAG="${E2E_IMAGE_TAG:-main}"
 E2E_BOOT_TIMEOUT="${E2E_BOOT_TIMEOUT:-240}"
@@ -45,15 +49,15 @@ E2E_BOOT_TIMEOUT="${E2E_BOOT_TIMEOUT:-240}"
 PLAN=0
 [ "${E2E_PLAN:-0}" = "1" ] && PLAN=1
 if [ "${1:-}" = "--plan" ]; then PLAN=1; shift; fi
-[ $# -eq 0 ] || { echo "usage: run_e2e.sh [--plan] (env: CAPABILITIES, E2E_PLAN, E2E_IMAGE_SOURCE, E2E_IMAGE_TAG, E2E_BOOT_TIMEOUT, E2E_PORT_*)" >&2; exit 2; }
+[ $# -eq 0 ] || { echo "usage: run_e2e.sh [--plan] (env: CAPABILITIES, E2E_TIER, E2E_PLAN, E2E_IMAGE_SOURCE, E2E_IMAGE_TAG, E2E_BOOT_TIMEOUT, E2E_PORT_*)" >&2; exit 2; }
 
 log()  { printf '[e2e] %s\n' "$*"; }
 die()  { printf '[e2e] FATAL: %s\n' "$*" >&2; exit 1; }
 
 # --------------------------------------------------------------------------
-# 1. Capability selection (lib/run_config.py owns the decision)
+# 1. Capability selection (lib/run_config.py owns the decision, incl. E2E_TIER)
 # --------------------------------------------------------------------------
-SELECTION="$("$PY" "$E2E/lib/run_config.py" select --capabilities "$CAPABILITIES")"
+SELECTION="$("$PY" "$E2E/lib/run_config.py" select --capabilities "$CAPABILITIES" --tier "$E2E_TIER")"
 SERVICES_STR="$(sed -n 's/^SERVICES=//p'  <<<"$SELECTION")"
 SELECTED_CAPS="$(sed -n 's/^SELECTED_CAPS=//p' <<<"$SELECTION")"
 read -r -a PYTEST_ARGS <<<"$(sed -n 's/^PYTEST_ARGS=//p' <<<"$SELECTION")"
@@ -378,6 +382,7 @@ log "stack healthy after ${BOOT_SECS}s"
 # 10. Run the selected tests with the E2E_* contract exported
 # --------------------------------------------------------------------------
 export E2E_RUN_DIR="$RUN_DIR" E2E_STACK_ID="$COMPOSE_PROJECT_NAME" E2E_COMMIT="$GIT_COMMIT"
+export E2E_TIER="$E2E_TIER"
 export E2E_DOMAIN="$DOMAIN" E2E_IMAGE_SOURCE="$E2E_IMAGE_SOURCE"
 export E2E_ADMIN_USERNAME="$ADMIN_USERNAME" E2E_ADMIN_PASSWORD="$ADMIN_PASSWORD" E2E_ADMIN_EMAIL="$ADMIN_EMAIL"
 if [ "${#SERVICES_ARR[@]}" -gt 0 ]; then

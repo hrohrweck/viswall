@@ -36,9 +36,11 @@ Usage:
   tests/e2e/vm/boundary_proof.py --memory 1536   # smaller VM (Jenkins box)
 
 No pytest file lives here on purpose: the offline default selection
-(``pytest tests/e2e -m "not container"``) must stay untouched (see
-tests/e2e/README.md); the VM lane is driven by this script, not by a
-collected test module.
+(``pytest tests/e2e -m "not container and not vm"``) must stay runnable
+without KVM (see tests/e2e/README.md); the VM lane is driven by this
+script, not by a collected test module. T15 extracted the reusable
+machinery into vm_factory.py / factory_selftest.py; this proof stays
+standalone on purpose — it is the frozen evidence artifact of T14.
 """
 from __future__ import annotations
 
