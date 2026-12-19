@@ -3,27 +3,52 @@
 Read-only spike, 2026-12-19. Question: can a per-run QEMU/KVM VM tier run headless
 on (a) the Jenkins build node and (b) the Linux workstation?
 
+> **Corrected verdict (2026-12-19, same day):** the original Jenkins NO-GO
+> rested on a wrong premise — that the `build` agent executes inside the
+> `jenkins` container. Read-only `ps aux` on the host disproves it (evidence
+> below): the agent is a host JNLP process running as `sysop`, so Jenkinsfile
+> `sh` steps run on the host and get the host's `/dev/kvm`. The Jenkins verdict
+> is therefore CONDITIONAL GO; the systemd-in-Docker fallback below is kept
+> only as historical context.
+
 Verdicts:
 
 | Target | Verdict | One-line reason |
 |--------|---------|-----------------|
-| Jenkins build node (10.80.2.251, `enterprise`) | **NO-GO (as configured)** | Host is fully capable, but the `jenkins/jenkins:lts` container that runs the `build` agent has no `/dev/kvm` and no `kvm` group. Needs a container config change to become GO. |
+| Jenkins build node (10.80.2.251, `enterprise`) | **CONDITIONAL GO** | `sh` steps run on the host (JNLP agent as `sysop`, `ps aux` evidence below) where `/dev/kvm`, kvm/libvirt groups and QEMU 8.2.2 are available. Constraint is resources, not config: ~10 GiB free RAM, full swap, 32 GiB disk → one small VM, no parallel VMs. |
 | Workstation (`wopr`, this box) | **GO** | kvm_amd loaded, `/dev/kvm` present, QEMU 8.2.2 + libvirt 10.0.0 + virt-install installed, `svm` CPU flag, 234G disk free, ~75G RAM available. |
 
-Named fallback for the Jenkins NO-GO: **systemd-in-Docker spike** — it runs inside
-the current Jenkins container with zero infrastructure changes. The alternative
-"make Jenkins GO" path is recreating the Jenkins container with
-`--device /dev/kvm --group-add <kvm-gid>`; that is an infra change requiring
-explicit user approval, out of scope for this spike.
+Historical fallback, kept for the record only: the **systemd-in-Docker spike**
+was proposed while the build agent was (wrongly) believed to run inside the
+`jenkins` container. Likewise historical: recreating that container with
+`--device /dev/kvm --group-add <kvm-gid>` — unnecessary, since build steps
+never execute inside it.
 
 ---
 
-## (a) Jenkins build node — NO-GO (as configured)
+## (a) Jenkins build node — CONDITIONAL GO
 
 The `build` agent (per `ci/jenkins/Jenkinsfile`, "enterprise host, docker-backed
 test sidecars") runs on 10.80.2.251. SSH from the workstation works with existing
 key auth as `sysop` (also as `root`); `jenkins@` is denied. Jenkins itself is the
-`jenkins/jenkins:lts` Docker container on this host (`slaveAgentPort=50000`).
+`jenkins/jenkins:lts` Docker container on this host (`slaveAgentPort=50000`) —
+but that container is only the controller.
+
+### Where build steps actually run — the agent is a host process (verified)
+
+Read-only `ps aux` on the host (2026-12-19):
+
+```
+$ ssh sysop@10.80.2.251 'ps aux | grep [a]gent.jar'
+sysop   ... java -jar /naspool/CI/agent-workspace/agent.jar
+          -url http://10.80.2.251:8081/ ... -name build
+          -workDir /naspool/CI/agent-workspace
+```
+
+The `build` agent is a JNLP `agent.jar` process running **as `sysop` on the
+host**, workdir `/naspool/CI/agent-workspace` — not inside the jenkins
+container. Every Jenkinsfile `sh` step therefore executes directly on the
+host, with the host's devices, groups and tools.
 
 ### Host capability — GO at host level
 
@@ -53,7 +78,7 @@ uid=1000(sysop) ... groups=...,0(root),...,27(sudo),...,109(kvm),...,139(libvirt
   list --all` works unprivileged as `sysop` (shows one shutoff VM `freedos1.3`).
 - `/dev/kvm` exists with ACL `+` (sysop's `kvm` group membership covers it).
 
-### Container path — the blocker
+### The jenkins container — irrelevant to build steps (historical record of the wrong premise)
 
 ```
 $ ssh sysop@10.80.2.251 'docker inspect jenkins --format "Devices: {{json .HostConfig.Devices}} | GroupAdd: {{json .HostConfig.GroupAdd}} | Privileged: {{.HostConfig.Privileged}}"; docker exec jenkins ls -l /dev/kvm'
@@ -61,23 +86,25 @@ Devices: null | GroupAdd: null | Privileged: false
 ls: cannot access '/dev/kvm': No such file or directory
 ```
 
-The `build` agent executes inside this container, so a QEMU VM tier cannot start
-there today: no `/dev/kvm` device, no `kvm` group, not privileged.
+The `jenkins/jenkins:lts` container has no `/dev/kvm`, no `kvm` group and is
+not privileged. The original spike wrongly treated this as the blocker for
+the VM tier; in fact only the controller runs in this container, so no
+container change is needed for Jenkins builds to use QEMU.
 
-### Resource headroom on the Jenkins host
+### Resource headroom — the real constraint
 
 - RAM: 62 GiB total, ~10 GiB available, swap 100% used. A VM tier there is
   realistic only as **one small VM (~2 GiB, 1–2 vCPU)**, and even that competes
   with Jenkins itself, buildx builders and vidforge containers running on the
-  same box.
+  same box. No parallel VMs.
 - Disk: 32 GiB free on `/`. Enough for one qcow2 image plus a cloud image, but
   it does not allow image caching across many runs.
 
-**Conclusion:** NO-GO as configured. Host hardware/software is not the problem;
-the Jenkins container config is. Fallback: systemd-in-Docker spike (no infra
-change), or the `--device /dev/kvm --group-add kvm` container recreation if the
-user approves the infra change — but RAM/swap pressure on this shared box argues
-for the systemd-in-Docker fallback, not for adding VMs here.
+**Conclusion:** CONDITIONAL GO. A QEMU VM can be started from Jenkins `sh`
+steps on the host today (`/dev/kvm` + QEMU 8.2.2 / libvirt 10.0.0 /
+virt-install all available to the agent user `sysop`); the tier is limited to
+one small VM by RAM/swap/disk on this shared box, not by any container
+configuration.
 
 ## (b) Workstation (`wopr`) — GO
 
@@ -122,17 +149,14 @@ kvm_amd 212992 0 / kvm 1404928 1 kvm_amd
   (`webmasters` alias → vidforge web box) and was not needed here.
 - Jenkins UI (10.80.2.251:8081) remains 403-anonymous; unknown to this spike
   whether Jenkins defines further build agents besides the `build` agent on this
-  host. The Jenkinsfile comment plus the `buildx_buildkit_viswall-builder0`
-  container on .251 make it very likely the `build` agent IS this host, but that
-  is inference, not verified from the Jenkins API.
+  host (the `build` agent being THIS host is now verified, see the `ps aux`
+  evidence above).
 
 ## Not verified / risks
 
 - Did not (by rule) create any Jenkins job or modify the jenkins container, so
-  the "would QEMU actually start inside a corrected container" end-to-end path is
-  untested — the verdicts rest on device/library/CPU evidence above.
-- Jenkins `build` agent location is inferred from the Jenkinsfile comment and the
-  viswall buildx container on .251, not read from the Jenkins node config (API
-  needs auth).
+  the "would QEMU actually start from a Jenkins `sh` step" end-to-end path is
+  untested — the verdicts rest on device/library/CPU/agent-process evidence
+  above.
 - Workstation swap exhaustion does not block VM startup but means OOM risk if
   several VMs are started at once; keep the tier one-VM-per-run.
