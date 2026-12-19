@@ -31,7 +31,7 @@ fi
 
 log() { echo "[deploy] $*"; }
 
-COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml $COMPOSE_EXTRA_FILES"
+COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml ${COMPOSE_EXTRA_FILES:-}"
 # mail-service sits behind the "mail" compose profile but IS enabled in
 # production (Exim/Dovecot carry live mail), so stack apply and rollback
 # must include that profile. pull stays profile-less: mail-service has no
