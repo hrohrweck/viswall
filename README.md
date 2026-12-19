@@ -149,6 +149,8 @@ Agents register with the manager through the heartbeat endpoint, and heartbeats 
 
 **Ansible Playbooks.** For organizations managing many instances, Ansible playbooks in `deployments/ansible/` automate manager and agent node deployment. The playbooks install Docker, generate TLS certificates, configure Nginx, and start the appropriate services based on the target node's role (`manager` or `agent`).
 
+> **Known limitation:** the Ansible playbooks are not covered by CI or the E2E suite — the tested deployment path is Docker Compose with `scripts/deploy.sh` (OQ5 decision, PR #105). Treat the playbooks as best-effort tooling until a lint/`--check` job is added (see issue #108).
+
 ### Scaling Considerations
 
 **Database.** PostgreSQL can be replaced with a managed instance (AWS RDS, Google Cloud SQL, Azure Database) by updating `DATABASE_URL`. Run migrations from any host with network access to the database:

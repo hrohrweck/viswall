@@ -35,6 +35,25 @@ if ! "$VENV/bin/python" -c 'import pytest, yaml, httpx' >/dev/null 2>&1; then
   "$VENV/bin/pip" install -q pytest pyyaml httpx
 fi
 
+# 1b. CLI live lane: the viswall entry point (sdk/cli) must be importable in
+#     the same venv — a fresh CI venv otherwise fails the cli capability
+#     fail-loud (BootstrapError) instead of running it.
+#
+#     The sdk stage's docker container (root) leaves root-owned *.egg-info
+#     dirs in the NFS workspace; cleanWs (agent user) cannot remove them and
+#     a fresh editable install fails their timestamp update (EPERM). Stage
+#     the two packages to local disk and install the editables from there.
+if [ ! -x "$VENV/bin/viswall" ]; then
+  echo "[e2e-ci] installing viswall sdk+cli into venv"
+  SDK_STAGE="${HOME}/.cache/viswall-e2e/sdk"
+  rm -rf "$SDK_STAGE"
+  mkdir -p "$SDK_STAGE/python" "$SDK_STAGE/cli"
+  tar -C "$REPO_ROOT/sdk/python" -cf - . | tar -C "$SDK_STAGE/python" -xf -
+  tar -C "$REPO_ROOT/sdk/cli" -cf - . | tar -C "$SDK_STAGE/cli" -xf -
+  rm -rf "$SDK_STAGE/python/viswall_sdk.egg-info" "$SDK_STAGE/cli/viswall_cli.egg-info"
+  "$VENV/bin/pip" install -q -e "$SDK_STAGE/python" -e "$SDK_STAGE/cli"
+fi
+
 # 2. Web lane: node_modules + Chromium. Playwright >=1.49 runs headless via
 #    the chromium_headless_shell tree, so cache-check both binaries; a
 #    convention drift degrades to `playwright install chromium`, which
