@@ -116,6 +116,11 @@ if ! sim_ssh "git -C '$SIM_DEPLOY_DIR' rev-parse --is-inside-work-tree" >/dev/nu
 else
     sim_ssh "git -C '$SIM_DEPLOY_DIR' fetch origin main --depth 50"
 fi
+# deploy.sh re-execs a copy of itself taken at invocation time, so the
+# checkout must already match $SHA or the stale script silently drops
+# newer deploy.sh features (seen: a pre-VISWALL_SKIP_PULL copy ignored
+# COMPOSE_EXTRA_FILES and started the full production model).
+sim_ssh "git -C '$SIM_DEPLOY_DIR' reset --hard '$SHA' 2>/dev/null || true"
 
 log "writing sim .env on the target"
 SIM_ENV_PASSWORD="$(head -c 24 /dev/urandom | base64 | tr -d '+/=')"
