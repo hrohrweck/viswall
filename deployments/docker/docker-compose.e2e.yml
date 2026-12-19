@@ -6,11 +6,14 @@
 # tests/e2e/fixtures/fake_ollama) on the viswall network, and a pinned IPv4
 # bridge subnet so a concurrent E2E stack never collides with the host's
 # auto-allocated networks. Service definitions and profiles are untouched —
-# only api-gateway's METRICS_INTERVAL is overridden.
+# only api-gateway's METRICS_INTERVAL and OLLAMA_URL are overridden.
 services:
   api-gateway:
     environment:
       METRICS_INTERVAL: "2"
+      # Route the gateway's LLM email classification to the deterministic
+      # fake by service name instead of a real ollama container.
+      OLLAMA_URL: http://fake-ollama:11434
 
   fake-ollama:
     build: ../../tests/e2e/fixtures/fake_ollama
