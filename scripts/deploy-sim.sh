@@ -62,11 +62,12 @@ fi
 
 # --- 2. push the sim images to Harbor (skipped for the rollback drill — it
 #        redeploys the previous tag, which is already there) -------------------
+SIM_DRILL_TAG="sim-drill-$(date +%Y%m%d%H%M%S)"
+
 if [ "$DRILL" != "--rollback-drill" ]; then
     log "logging into $SIM_REGISTRY as $HARBOR_USER"
     printf '%s' "$HARBOR_PASS" | docker login "$SIM_REGISTRY" \
         --username "$HARBOR_USER" --password-stdin
-    SIM_DRILL_TAG="sim-drill-$(date +%Y%m%d%H%M%S)"
     for svc in "${SERVICES[@]}"; do
         src="$GHCR_PREFIX/$svc:$TAG"
         dst="$SIM_REGISTRY/$svc:$TAG"
@@ -75,6 +76,15 @@ if [ "$DRILL" != "--rollback-drill" ]; then
         docker tag "$src" "$dst"
         docker push -q "$dst" >/dev/null
         docker tag "$src" "$SIM_REGISTRY/$svc:$SIM_DRILL_TAG"
+        docker push -q "$SIM_REGISTRY/$svc:$SIM_DRILL_TAG" >/dev/null
+    done
+else
+    log "drill mode: mirroring images under $SIM_DRILL_TAG"
+    printf '%s' "$HARBOR_PASS" | docker login "$SIM_REGISTRY" \
+        --username "$HARBOR_USER" --password-stdin
+    for svc in "${SERVICES[@]}"; do
+        docker pull -q "$GHCR_PREFIX/$svc:$TAG" >/dev/null
+        docker tag "$GHCR_PREFIX/$svc:$TAG" "$SIM_REGISTRY/$svc:$SIM_DRILL_TAG"
         docker push -q "$SIM_REGISTRY/$svc:$SIM_DRILL_TAG" >/dev/null
     done
 fi
@@ -106,6 +116,11 @@ if ! sim_ssh "git -C '$SIM_DEPLOY_DIR' rev-parse --is-inside-work-tree" >/dev/nu
 else
     sim_ssh "git -C '$SIM_DEPLOY_DIR' fetch origin main --depth 50"
 fi
+# deploy.sh re-execs a copy of itself taken at invocation time, so the
+# checkout must already match $SHA or the stale script silently drops
+# newer deploy.sh features (seen: a pre-VISWALL_SKIP_PULL copy ignored
+# COMPOSE_EXTRA_FILES and started the full production model).
+sim_ssh "git -C '$SIM_DEPLOY_DIR' reset --hard '$SHA' 2>/dev/null || true"
 
 log "writing sim .env on the target"
 SIM_ENV_PASSWORD="$(head -c 24 /dev/urandom | base64 | tr -d '+/=')"
@@ -144,7 +159,8 @@ done
 
 # --- 4. run the real deploy.sh on the target ----------------------------------
 
-log "running deploy.sh on the target (tag $DEPLOY_TAG, drill: ${DRILL:-no})"
+BEFORE_GOOD="$(sim_ssh "cat '$SIM_DEPLOY_DIR/deployments/docker/.last-good-tag' 2>/dev/null" || true)"
+log "running deploy.sh on the target (tag $DEPLOY_TAG, drill: ${DRILL:-no}, last-good: ${BEFORE_GOOD:-<none>})"
 REMOTE_ENV=""
 for kv in "${DEPLOY_ENV[@]}"; do
     key="${kv%%=*}"
@@ -162,10 +178,11 @@ if [ "$DRILL" = "--rollback-drill" ]; then
         die "rollback drill expected deploy.sh exit 1, got $DEPLOY_RC"
     fi
     LAST_GOOD="$(sim_ssh "cat '$SIM_DEPLOY_DIR/deployments/docker/.last-good-tag'")"
-    if [ "$LAST_GOOD" = "$TAG" ]; then
-        die "rollback drill: .last-good-tag was overwritten with the failed tag"
+    if [ -z "$BEFORE_GOOD" ] || [ "$LAST_GOOD" != "$BEFORE_GOOD" ]; then
+        die "rollback drill: .last-good-tag changed from '${BEFORE_GOOD:-<none>}' to '$LAST_GOOD'"
     fi
-    log "rollback drill OK: deploy failed as designed, stack stays at $LAST_GOOD"
+    [ "$LAST_GOOD" != "$DEPLOY_TAG" ] || die "rollback drill: drill tag was recorded as last-good"
+    log "rollback drill OK: deploy failed as designed, last-good stays at $LAST_GOOD"
 else
     if [ "$DEPLOY_RC" -ne 0 ]; then
         die "happy-path deploy failed with exit $DEPLOY_RC"
