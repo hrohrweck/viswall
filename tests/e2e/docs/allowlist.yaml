@@ -1,0 +1,65 @@
+# Execution allowlist for commands shown in the viswall documentation.
+#
+# The docs oracle lane NEVER executes documentation commands; this
+# allowlist is the single guarded path by which one ever could be.
+# assert_command_allowed() refuses anything that is not a prefix match
+# of an `allow` entry AND anything matching a `never_execute` pattern;
+# run_allowlisted_command() additionally refuses to run outside a
+# disposable stack environment (E2E_API_URL + E2E_RUN_DIR both set —
+# a docs-only run sets only E2E_RUN_DIR and must therefore never
+# execute anything either).
+#
+# `never_execute` also covers deployment-mutating commands like
+# `docker compose up`: a docs-only or offline context has no disposable
+# stack, so executing them would boot privileged host-network agents.
+#
+# `destructive_in_docs` is the doc-defect detection set: unconditionally
+# destructive operations (migration/rollback scripts, schema downgrades,
+# volume deletion). `docker compose up` is deliberately NOT in it: the
+# deployment docs legitimately present it. A doc presenting a
+# destructive_in_docs command whose section carries none of the
+# warning_keywords is itself reported as a doc defect.
+
+allow:
+  - [python, scripts/export_openapi.py]
+  - [python, -m, alembic, upgrade, head]
+  - [python, -m, pytest]
+  - [docker, compose, config]
+  - [docker-compose, config]
+
+never_execute:
+  - 'cutover\.sh'
+  - 'rollback\.sh'
+  - 'restore_firewall\.sh'
+  - 'strip_to_docker_baseline\.sh'
+  - 'alembic\s+downgrade'
+  - 'docker[- ]compose\s+up'
+  - '\bdown\s+-v\b'
+  - 'rm\s+-rf\s+/'
+
+destructive_in_docs:
+  - 'cutover\.sh'
+  - 'rollback\.sh'
+  - 'restore_firewall\.sh'
+  - 'strip_to_docker_baseline\.sh'
+  - 'alembic\s+downgrade'
+  - '\bdown\s+-v\b'
+  - 'rm\s+-rf\s+/'
+
+warning_keywords:
+  - disposable
+  - throwaway
+  - dedicated
+  - appliance
+  - virtual machine
+  - vm
+  - test
+  - staging
+  - e2e
+  - backup
+  - snapshot
+  - quiesce
+  - maintenance window
+  - read-only
+  - no data loss
+  - archive

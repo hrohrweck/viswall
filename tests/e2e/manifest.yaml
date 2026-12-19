@@ -1,0 +1,147 @@
+# Viswall E2E capability manifest.
+#
+# One record per capability: which compose services back it, which test
+# files carry it, which surfaces it is exercised on, and what environment
+# tier it needs. `lib/manifest.py` validates every entry against
+# deployments/docker/docker-compose.yml and the files in this directory.
+#
+# A capability with gap: true is a SCOPE record, not a defect: the backing
+# service does not exist in the compose stack today, and tests for it are
+# deferred until it does.
+#
+# enforcement: true means packet-level enforcement is actually asserted
+# by a test in `tests:` (a vm-tier test on a disposable QEMU/KVM VM);
+# false (the default) means the suite only pins the gateway contract and
+# the "enforcement untested" labels stay honest.
+capabilities:
+  auth:
+    services: [api-gateway, postgres, redis]
+    tests: [test_auth_bootstrap.py]
+    surfaces: [api]
+    tier: container
+    notes: >-
+      First-admin login, JWT issuance and RBAC via the api-gateway auth
+      endpoints, plus the E2E bootstrap handshake: instance-1 enrollment
+      with a chosen api_key, agent_endpoints PATCH and the agent
+      heartbeat key handshake. Postgres stores users, Redis holds
+      sessions.
+
+  firewall:
+    services: [firewall-service, api-gateway]
+    tests: [test_api_firewall.py, vm/test_enforcement_firewall.py]
+    surfaces: [api, host-nftables, vm-packet]
+    tier: vm
+    enforcement: true
+    notes: >-
+      Rule CRUD via the gateway and live nftables apply on the host through
+      the privileged firewall-service agent (table inet viswall).
+      Packet-level enforcement (accept/drop flows through a real agent on
+      a disposable QEMU/KVM VM) is asserted by vm/test_enforcement_firewall.py.
+
+  nat:
+    services: [firewall-service, api-gateway]
+    tests: [test_api_nat.py, vm/test_enforcement_nat.py]
+    surfaces: [api, host-nftables, vm-dnat]
+    tier: vm
+    enforcement: true
+    notes: >-
+      NAT/port-forward rules managed through the firewall-service agent;
+      needs the host network namespace, hence tier vm.
+      DNAT translation enforcement (a flow only served through a live
+      prerouting rewrite on a disposable QEMU/KVM VM) is asserted by
+      vm/test_enforcement_nat.py.
+
+  dns:
+    services: [dns-service, api-gateway]
+    tests: [test_api_dns.py]
+    surfaces: [api, dns-udp53]
+    tier: container
+    notes: >-
+      BIND deployment via dns-service, zone CRUD through the gateway, and
+      deploy dispatch to the agent. On-the-wire resolution enforcement
+      (live queries against the published :53 listener) is deliberately
+      untested: the e2e venv carries no DNS client and a BIND9 VM image
+      would be too heavy for the vm tier — enforcement stays false until
+      that changes.
+
+  dhcp:
+    services: []
+    tests: [test_dhcp_placeholder.py]
+    surfaces: []
+    tier: vm
+    gap: true
+    notes: >-
+      SCOPE RECORD, NOT A DEFECT: dhcp-service is fully commented out of
+      deployments/docker/docker-compose.yml (no build, no runtime). E2E
+      coverage is deferred until the service is wired back in; services is
+      empty because there is no compose definition to reference.
+
+  mail:
+    services: [mail-service, api-gateway]
+    tests: [test_api_mail.py]
+    surfaces: [api, smtp]
+    tier: container
+    notes: >-
+      Mail domain CRUD, Exim delivery through mail-service (compose profile
+      "mail"), LLM classification and SOGo groupware links.
+
+  vpn:
+    services: [vpn-service, api-gateway]
+    tests: [test_api_vpn.py, vm/test_enforcement_vpn.py]
+    surfaces: [api, wireguard-udp, vm-handshake]
+    tier: vm
+    enforcement: true
+    notes: >-
+      WireGuard server/client CRUD, apply through the privileged vpn-service
+      agent on the host network, and tunnel bring-up checks. Real
+      handshake + tunnel traffic enforcement (agent apply, wg-quick@client
+      lifecycle, live counters on a disposable QEMU/KVM VM) is asserted by
+      vm/test_enforcement_vpn.py.
+
+  qos:
+    services: [firewall-service]
+    tests: [test_api_qos.py, vm/test_enforcement_qos.py]
+    surfaces: [api, host-tc, vm-shaping]
+    tier: vm
+    enforcement: true
+    notes: >-
+      Traffic shaping rules applied on the host through the firewall-service
+      agent; bandwidth verification needs the host namespace. Measured
+      shaping enforcement (unshaped vs htb-capped egress on a disposable
+      QEMU/KVM VM) is asserted by vm/test_enforcement_qos.py.
+
+  metrics:
+    services: [prometheus, grafana, api-gateway]
+    tests: [test_api_metrics.py]
+    surfaces: [prom-scrape, grafana]
+    tier: container
+    notes: >-
+      Metric snapshots collected by the gateway, scraped by Prometheus and
+      rendered by the provisioned Grafana dashboards.
+
+  web:
+    services: [web-ui, nginx]
+    tests: [test_web_playwright.py]
+    surfaces: [https-ui]
+    tier: container
+    notes: >-
+      The React SPA served through the nginx reverse proxy: page loads,
+      routing and TLS termination on the published port.
+
+  cli:
+    services: [api-gateway]
+    tests: [test_cli_live.py, test_sdk_live.py]
+    surfaces: [cli]
+    tier: container
+    notes: >-
+      The viswall CLI (sdk/cli) against a running api-gateway: auth, basic
+      resource listing and error reporting.
+
+  docs:
+    services: []
+    tests: [docs/test_doc_oracles.py]
+    surfaces: [markdown]
+    tier: docs
+    notes: >-
+      Documentation verification: READMEs, deployment guides and example
+      files stay consistent with the shipped configuration. No services.

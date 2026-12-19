@@ -74,8 +74,9 @@ async def create_instance(
     db: AsyncSession = Depends(get_db)
 ):
     """Register a new viswall instance"""
-    # Generate API key for instance
-    api_key = f"vis_{secrets.token_urlsafe(32)}"
+    # InstanceCreate.api_key is documented "Generated if not provided": a
+    # pre-agreed key (E2E bootstrap, SDK create(api_key=...)) is honored.
+    api_key = data.api_key or f"vis_{secrets.token_urlsafe(32)}"
     
     instance = Instance(
         name=data.name,

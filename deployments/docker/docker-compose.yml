@@ -1,4 +1,4 @@
-name: viswall
+name: ${COMPOSE_PROJECT_NAME:-viswall}
 services:
   # PostgreSQL Database
   postgres:
@@ -402,7 +402,7 @@ volumes:
   dns_bind_lib:
   mail_data:
     external: true
-    name: viswall_mail_data
+    name: ${MAIL_DATA_VOLUME:-viswall_mail_data}
   exim_spool:
   viswall_mail_state:
 
