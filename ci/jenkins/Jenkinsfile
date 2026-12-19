@@ -121,7 +121,7 @@ pipeline {
             -e POSTGRES_USER=viswall -e POSTGRES_PASSWORD=viswall \
             -e POSTGRES_DB=viswall_test postgres:16 >/dev/null
           docker run -d --name vw-redis-$TAG --network $NET redis:7 >/dev/null
-          for i in $(seq 1 90); do
+          for i in $(seq 1 240); do
             docker exec vw-pg-$TAG pg_isready -U viswall >/dev/null 2>&1 && break
             sleep 1
           done
@@ -249,7 +249,7 @@ pipeline {
             docker run -d --name vw-mig-$TAG --network $NET \
               -e POSTGRES_USER=viswall -e POSTGRES_PASSWORD=viswall \
               -e POSTGRES_DB=viswall_test postgres:16 >/dev/null
-            for i in $(seq 1 90); do
+            for i in $(seq 1 240); do
               docker exec vw-mig-$TAG pg_isready -U viswall >/dev/null 2>&1 && break
               sleep 1
             done
