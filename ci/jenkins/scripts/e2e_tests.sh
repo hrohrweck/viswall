@@ -40,6 +40,10 @@ fi
 #     fail-loud (BootstrapError) instead of running it.
 if [ ! -x "$VENV/bin/viswall" ]; then
   echo "[e2e-ci] installing viswall sdk+cli into venv"
+  # setuptools egg_info fails ("Cannot update time stamp of directory") on
+  # the NFS workspace with the bundled pip; a current pip builds editables
+  # fine — verified on the same host (pip 24.0 -> current, NFS source+venv).
+  "$VENV/bin/pip" install -q --upgrade pip
   "$VENV/bin/pip" install -q -e "$REPO_ROOT/sdk/python" -e "$REPO_ROOT/sdk/cli"
 fi
 
