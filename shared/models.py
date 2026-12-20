@@ -28,7 +28,7 @@ class Instance(Base):
     hostname = Column(String(255), nullable=False)
     api_endpoint = Column(String(500), nullable=False)
     api_key = Column(String(255), nullable=False)
-    status = Column(String(20), default="active")  # active, inactive, error
+    status = Column(String(20), default="active")  # active, inactive, error, maintenance
     last_seen = Column(DateTime, default=datetime.utcnow)
     capabilities = Column(JSON, default=list)  # ["mail", "firewall", "vpn"]
     config = Column(JSON, default=dict)

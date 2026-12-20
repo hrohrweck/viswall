@@ -294,9 +294,11 @@ def wait_for_heartbeat(
     """Post an agent heartbeat and wait for the observable flip.
 
     POST /instances/{id}/heartbeat authenticates with the instance api_key
-    in the body (agent handshake, no JWT). Success flips status to
-    "active" and advances last_seen; polled with a deadline - no fixed
-    sleeps. Returns the instance as observed after the flip.
+    in the body (agent handshake, no JWT) and posts status "ok" - the
+    real agents' dialect (firewall/vpn) - which the gateway normalizes
+    to the instance status "active". Success flips status to "active"
+    and advances last_seen; polled with a deadline - no fixed sleeps.
+    Returns the instance as observed after the flip.
     """
     deadline = time.monotonic() + timeout
     with _client(api_url) as client:
@@ -315,7 +317,7 @@ def wait_for_heartbeat(
             f"/instances/{instance_id}/heartbeat",
             expected=200,
             what=f"POST /instances/{instance_id}/heartbeat",
-            json={"api_key": api_key, "status": "active"},
+            json={"api_key": api_key, "status": "ok"},
         )
         if ack.json().get("status") != "ok":
             raise BootstrapError(f"heartbeat ack was not ok: {ack.text[:200]}")
