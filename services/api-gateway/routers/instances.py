@@ -10,7 +10,8 @@ from shared.models import Base, User, Instance
 from shared.schemas import (
     InstanceCreate, InstanceUpdate, InstanceResponse,
     InstanceApiKeyResponse,
-    UserResponse
+    UserResponse,
+    normalize_agent_status
 )
 from shared.security import require_auth, require_admin
 from shared.audit_logger import log_audit
@@ -267,7 +268,7 @@ async def instance_heartbeat(
     
     from datetime import datetime
     instance.last_seen = datetime.utcnow()
-    instance.status = data.get("status", "active")
+    instance.status = normalize_agent_status(data.get("status")).value
     
     await db.commit()
     

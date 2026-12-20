@@ -1,5 +1,6 @@
 import re
 import ipaddress
+import logging
 from pydantic import BaseModel, Field, IPvAnyNetwork, field_validator, model_validator
 from typing import Optional, List, Dict, Any, Literal
 from datetime import datetime, timezone
@@ -169,6 +170,37 @@ class InstanceStatus(str, Enum):
     INACTIVE = "inactive"
     ERROR = "error"
     MAINTENANCE = "maintenance"
+
+
+logger = logging.getLogger(__name__)
+
+AGENT_STATUS_SYNONYMS = {"ok": InstanceStatus.ACTIVE}
+_warned_status_words: set[str] = set()
+
+
+def normalize_agent_status(raw) -> InstanceStatus:
+    """Map an agent heartbeat status word onto InstanceStatus.
+
+    Agents post {"status": "ok"} (firewall/vpn) or omit the key (dns/node);
+    the gateway owns the vocabulary, so unknown words map to ERROR (loud),
+    never silently ACTIVE. Add a synonym only when a sender ships it.
+    """
+    if not raw:
+        return InstanceStatus.ACTIVE
+    if isinstance(raw, str) and raw in AGENT_STATUS_SYNONYMS:
+        return AGENT_STATUS_SYNONYMS[raw]
+    if isinstance(raw, str):
+        try:
+            return InstanceStatus(raw)
+        except ValueError:
+            pass
+    # Once per value: the 30s heartbeat cadence must not spam the log.
+    # repr() keeps the key hashable when raw is a dict/list payload.
+    key = repr(raw)
+    if key not in _warned_status_words:
+        _warned_status_words.add(key)
+        logger.warning("unknown agent heartbeat status %r stored as error", raw)
+    return InstanceStatus.ERROR
 
 
 class FirewallAction(str, Enum):

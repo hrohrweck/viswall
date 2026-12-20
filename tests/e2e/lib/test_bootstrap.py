@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import threading
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from lib.bootstrap import (
     _resolve_instance_api_key,
     bootstrap,
     bootstrap_admin,
+    wait_for_heartbeat,
 )
 
 E2E_ROOT = Path(__file__).resolve().parents[1]
@@ -98,6 +100,80 @@ def test_bootstrap_admin_rejects_missing_credentials(
 def test_bootstrap_admin_raises_on_rejected_login(rejected_login_url: str) -> None:
     with pytest.raises(BootstrapError, match="401"):
         bootstrap_admin(rejected_login_url, "e2e-admin", "wrong-password")
+
+
+# --------------------------------------------------------------------------
+# wait_for_heartbeat: the POST body must be the agents' real dialect "ok".
+# --------------------------------------------------------------------------
+
+
+class _HeartbeatGatewayHandler(BaseHTTPRequestHandler):
+    """Fake gateway for the heartbeat handshake.
+
+    GET /instances/1 reports status "inactive" + last_seen null until the
+    heartbeat POST arrives, then "active" + a fresh ISO last_seen (the
+    gateway normalizes the agents' "ok" to its own "active"). The POST
+    body is recorded on the server so the test can pin its exact shape;
+    the POST is answered with the gateway's real ack
+    {"status": "ok", "config_version": 1}.
+    """
+
+    def do_POST(self) -> None:  # noqa: N802 (http.server API)
+        length = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(length) or b"{}")
+        self.server.heartbeat_bodies.append(body)
+        payload = json.dumps({"status": "ok", "config_version": 1}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self) -> None:  # noqa: N802 (http.server API)
+        if self.server.heartbeat_bodies:
+            payload = {
+                "status": "active",
+                "last_seen": datetime.now(timezone.utc).isoformat(),
+            }
+        else:
+            payload = {"status": "inactive", "last_seen": None}
+        body = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:  # silence the test run
+        return
+
+
+@pytest.fixture()
+def heartbeat_gateway() -> tuple[str, list[dict]]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _HeartbeatGatewayHandler)
+    server.heartbeat_bodies = []
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield (
+        f"http://127.0.0.1:{server.server_address[1]}/api/v1",
+        server.heartbeat_bodies,
+    )
+    server.shutdown()
+    server.server_close()
+
+
+def test_heartbeat_posts_the_agent_dialect_ok(
+    heartbeat_gateway: tuple[str, list[dict]],
+) -> None:
+    """Pin the real agents' heartbeat dialect: the handshake must post
+    {"api_key": ..., "status": "ok"} - what the firewall/vpn agents send -
+    not the gateway's normalized "active"."""
+    api_url, bodies = heartbeat_gateway
+    key = "vis_e2e_pin_ok"
+    instance = wait_for_heartbeat(api_url, "not-a-jwt", 1, key, timeout=5.0)
+    assert instance["status"] == "active"
+    assert instance["last_seen"] is not None
+    assert bodies == [{"api_key": key, "status": "ok"}]
 
 
 # --------------------------------------------------------------------------
