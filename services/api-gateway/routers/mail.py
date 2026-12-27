@@ -7,7 +7,7 @@ from datetime import datetime
 import logging
 
 from shared.database import get_db
-from shared.models import MailAlias, MailDomain, MailUser, Instance, User, MailMessage
+from shared.models import MailAlias, MailDomain, MailUser, User, MailMessage
 from shared.schemas import (
     MailDomainCreate, MailDomainUpdate, MailDomainResponse,
     MailUserCreate, MailUserUpdate, MailUserResponse,
@@ -30,6 +30,7 @@ from mail_classifier import (
     LLMClassificationError,
     DEFAULT_CATEGORIES,
 )
+from .access import ensure_instance_access
 
 logger = logging.getLogger(__name__)
 
@@ -70,11 +71,7 @@ async def create_domain(
 ):
     """Create a new mail domain with optional DKIM generation"""
     
-    # Verify instance exists
-    result = await db.execute(select(Instance).where(Instance.id == instance_id))
-    instance = result.scalar_one_or_none()
-    if not instance:
-        raise HTTPException(status_code=404, detail="Instance not found")
+    await ensure_instance_access(db, instance_id, admin_id)
     
     # Check for duplicate domain
     result = await db.execute(
@@ -172,6 +169,8 @@ async def update_domain(
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
     
+    await ensure_instance_access(db, domain.instance_id, admin_id)
+    
     update_data = data.model_dump(exclude_unset=True)
     
     # Handle LLM config specially
@@ -212,6 +211,8 @@ async def delete_domain(
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
     
+    await ensure_instance_access(db, domain.instance_id, admin_id)
+    
     instance_id = domain.instance_id
     
     try:
@@ -243,6 +244,8 @@ async def regenerate_dkim(
     
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
+    
+    await ensure_instance_access(db, domain.instance_id, admin_id)
     
     if not domain.dkim_enabled:
         raise HTTPException(status_code=400, detail="DKIM is not enabled for this domain")
@@ -325,6 +328,8 @@ async def get_dns_records(
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
 
+    await ensure_instance_access(db, domain.instance_id, user_id)
+
     records: List[MailDnsRecordSpec] = [
         MailDnsRecordSpec(
             key="mx",
@@ -384,6 +389,8 @@ async def check_domain_dns(
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
 
+    await ensure_instance_access(db, domain.instance_id, user_id)
+
     return await run_dns_check(db, domain)
 
 # ============================================================================
@@ -434,6 +441,8 @@ async def create_user(
     domain = result.scalar_one_or_none()
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
+    
+    await ensure_instance_access(db, domain.instance_id, admin_id)
     
     # Check for duplicate username
     result = await db.execute(
@@ -531,6 +540,8 @@ async def update_user(
     )
     domain = result.scalar_one_or_none()
 
+    await ensure_instance_access(db, domain.instance_id if domain else None, admin_id)
+
     old_audit = {
         "username": user.username,
         "full_name": user.full_name,
@@ -595,6 +606,8 @@ async def delete_user(
         select(MailDomain).where(MailDomain.id == user.domain_id)
     )
     domain = result.scalar_one_or_none()
+
+    await ensure_instance_access(db, domain.instance_id if domain else None, admin_id)
 
     await db.delete(user)
     # Audit row written in the same transaction as the delete: log_audit
@@ -661,6 +674,8 @@ async def create_alias(
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
     
+    await ensure_instance_access(db, domain.instance_id, admin_id)
+    
     # Check for duplicate alias
     result = await db.execute(
         select(MailAlias).where(
@@ -712,6 +727,8 @@ async def update_alias(
         raise HTTPException(status_code=404, detail="Alias not found")
     
     alias, instance_id = row
+    
+    await ensure_instance_access(db, instance_id, admin_id)
     
     update_data = data.model_dump(exclude_unset=True)
     
@@ -766,6 +783,8 @@ async def delete_alias(
     
     alias, instance_id = row
     
+    await ensure_instance_access(db, instance_id, admin_id)
+    
     await db.delete(alias)
     await db.commit()
     # Audit log
@@ -788,6 +807,7 @@ async def get_mail_queue(
     db: AsyncSession = Depends(get_db)
 ):
     """Get current mail queue status for an instance"""
+    await ensure_instance_access(db, instance_id, user_id)
     # This would fetch from the mail service agent
     return {
         "instance_id": instance_id,
@@ -804,6 +824,7 @@ async def flush_mail_queue(
     db: AsyncSession = Depends(get_db)
 ):
     """Force immediate delivery attempt for queued messages"""
+    await ensure_instance_access(db, instance_id, admin_id)
     return {"status": "queued", "action": "flush_queue"}
 
 @router.get("/stats/{instance_id}")
@@ -813,6 +834,7 @@ async def get_mail_stats(
     db: AsyncSession = Depends(get_db)
 ):
     """Get comprehensive mail statistics"""
+    await ensure_instance_access(db, instance_id, user_id)
     return {
         "instance_id": instance_id,
         "domains": 0,
@@ -843,11 +865,7 @@ async def get_mail_logs(
     membership). The agent also reports a diagnostic source_files field
     that MailLogsPage intentionally drops (pydantic strips extras).
     """
-    result = await db.execute(select(User).where(User.id == user_id))
-    user = result.scalar_one()
-
-    if user.role != "superadmin" and instance_id not in (user.instances or []):
-        raise HTTPException(status_code=403, detail="Access denied to this instance")
+    await ensure_instance_access(db, instance_id, user_id)
 
     if limit > 500:
         limit = 500
@@ -896,6 +914,8 @@ async def test_classify_email(
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
 
+    await ensure_instance_access(db, domain.instance_id, admin_id)
+
     if not domain.llm_enabled:
         raise HTTPException(status_code=400, detail="LLM not enabled for this domain")
 
@@ -915,6 +935,7 @@ async def test_classify_email(
 async def classify_inbound_email(
     data: MailMessageCreate,
     db: AsyncSession = Depends(get_db),
+    user_id: int = Depends(require_admin),
 ):
     """Internal endpoint for mail agent to classify incoming email"""
     # Verify domain exists and LLM is enabled
@@ -922,6 +943,11 @@ async def classify_inbound_email(
         select(MailDomain).where(MailDomain.id == data.domain_id)
     )
     domain = result.scalar_one_or_none()
+
+    # shortcut: gate 404s a missing domain here; only llm-disabled still stores as pending
+    await ensure_instance_access(
+        db, domain.instance_id if domain else None, user_id
+    )
 
     if not domain or not domain.llm_enabled:
         # Store message without classification
@@ -1077,6 +1103,8 @@ async def reclassify_message(
 
     message, domain = row
 
+    await ensure_instance_access(db, domain.instance_id, admin_id)
+
     if not domain.llm_enabled:
         raise HTTPException(status_code=400, detail="LLM not enabled for this domain")
 
@@ -1121,6 +1149,11 @@ async def message_action(
 
     if not message:
         raise HTTPException(status_code=404, detail="Message not found")
+
+    instance_id = await db.scalar(
+        select(MailDomain.instance_id).where(MailDomain.id == message.domain_id)
+    )
+    await ensure_instance_access(db, instance_id, admin_id)
 
     message.action_taken = action_data.action
     message.action_reason = action_data.reason

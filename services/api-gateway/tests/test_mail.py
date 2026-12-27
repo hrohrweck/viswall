@@ -118,6 +118,10 @@ async def instance(admin_user):
             capabilities=["mail"],
         )
         session.add(item)
+        await session.flush()
+        # Instance-scoped writes require the caller to hold the instance.
+        admin = await session.scalar(select(User).where(User.id == admin_user.id))
+        admin.instances = [item.id]
         await session.commit()
         await session.refresh(item)
         yield item
@@ -927,7 +931,15 @@ class TestDnsRecords:
         assert dkim["value"] is None
         assert dkim["note"] == "not_generated"
 
-    async def test_dns_records_readable_by_non_admin(self, client: AsyncClient, readonly_user, mail_domain):
+    async def test_dns_records_readable_by_non_admin(
+        self, client: AsyncClient, readonly_user, instance, mail_domain
+    ):
+        # Instance-scoped reads require the caller to hold the instance.
+        async with TestSessionLocal() as session:
+            row = (await session.execute(select(User).where(User.id == readonly_user.id))).scalar_one()
+            row.instances = [instance.id]
+            await session.commit()
+
         token = await _login(client, "mailreader", "mailreaderpass")
         headers = {"Authorization": f"Bearer {token}"}
 
@@ -1173,10 +1185,15 @@ class TestDnsCheck:
         assert checked_at.tzinfo is not None
 
     async def test_dns_check_non_admin_gets_200(
-        self, client: AsyncClient, readonly_user, mail_domain, monkeypatch
+        self, client: AsyncClient, readonly_user, instance, mail_domain, monkeypatch
     ):
         await self._set_domain_flags(mail_domain.id, dkim_public_key="PubKeyABC123")
         self._fake_resolve(monkeypatch, self._routes_all_correct(mail_domain.domain))
+        # Instance-scoped reads require the caller to hold the instance.
+        async with TestSessionLocal() as session:
+            row = (await session.execute(select(User).where(User.id == readonly_user.id))).scalar_one()
+            row.instances = [instance.id]
+            await session.commit()
 
         token = await _login(client, "mailreader", "mailreaderpass")
         headers = {"Authorization": f"Bearer {token}"}
@@ -1386,9 +1403,9 @@ class TestMailLogs:
         monkeypatch.setattr(mail_router, "agent_request", fake)
 
         response = await client.get(f"/api/v1/mail/logs/{instance.id}")
-        # No Authorization header: FastAPI's http_bearer auto_error replies
-        # 403 "Not authenticated"; 401 is only for present-but-invalid tokens.
-        assert response.status_code == 403
+        # No Authorization header: HTTPBearer auto_error rejects with 401 +
+        # WWW-Authenticate (fastapi >= 0.115; 0.109 still returned 403).
+        assert response.status_code == 401
         assert calls == []
 
     async def test_logs_agent_unreachable_502(self, client: AsyncClient, admin_user, instance, monkeypatch):
@@ -1456,3 +1473,55 @@ class TestMailLogs:
         )
         assert response.status_code == 200
         assert calls[0]["params"]["offset"] == 999999999
+
+
+class TestClassifyInboundAdminGate:
+    """POST /mail/classify-inbound is admin-only: it accepts arbitrary message
+    content and spends LLM budget, so the agent convenience route must not
+    stay open to unauthenticated callers."""
+
+    @staticmethod
+    def _message_payload(domain_id: int) -> dict:
+        return {
+            "message_id": "authgate-message-1",
+            "domain_id": domain_id,
+            "sender": "outside@example.org",
+            "recipients": ["alice@example.test"],
+            "subject": "Invoice",
+            "size_bytes": 256,
+            "body_preview": "Please pay this invoice",
+        }
+
+    async def test_classify_inbound_without_token_rejected_401(self, client: AsyncClient, mail_domain):
+        response = await client.post(
+            "/api/v1/mail/classify-inbound", json=self._message_payload(mail_domain.id)
+        )
+        assert response.status_code == 401
+
+    async def test_classify_inbound_malformed_body_without_token_hits_auth_gate(self, client: AsyncClient):
+        # Auth dependency runs before body validation: a body that previously
+        # got 422 must now be rejected by the auth gate first.
+        response = await client.post("/api/v1/mail/classify-inbound", json={"nope": 1})
+        assert response.status_code == 401
+
+    async def test_classify_inbound_readonly_user_rejected_403(self, client: AsyncClient, readonly_user, mail_domain):
+        token = await _login(client, "mailreader", "mailreaderpass")
+        response = await client.post(
+            "/api/v1/mail/classify-inbound",
+            json=self._message_payload(mail_domain.id),
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Admin access required"
+
+    async def test_classify_inbound_admin_passes_gate(self, client: AsyncClient, admin_user, mail_domain):
+        # Fixture domain has llm_enabled=False, so the endpoint takes the
+        # store-without-classification path; per task spec we assert only that
+        # an admin gets past the auth gate (not a business-logic status).
+        token = await _login(client, "mailadmin", "mailadminpass")
+        response = await client.post(
+            "/api/v1/mail/classify-inbound",
+            json=self._message_payload(mail_domain.id),
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code not in (401, 403)

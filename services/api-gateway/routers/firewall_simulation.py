@@ -2,13 +2,16 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
 from enum import Enum
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.database import get_db
 from shared.security import require_auth, require_admin
 from shared.firewall_simulator import (
     FirewallSimulator, MultiFirewallSimulation,
     TestSuiteLibrary, NetworkPacket, Protocol, Action,
     FirewallRule, TestCase
 )
+from .access import ensure_instance_access
 
 router = APIRouter()
 
@@ -137,19 +140,22 @@ class MultiFirewallTestRequest(BaseModel):
 @router.post("/simulate/single", response_model=SimulationResponse)
 async def simulate_single_firewall(
     request: SimulationRequest,
-    user_id: int = Depends(require_auth)
+    user_id: int = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
 ):
     """
     Simulate a single packet through a firewall configuration.
-    
+
     Returns detailed information about which rules matched and the final action.
     """
+    await ensure_instance_access(db, request.instance_id, user_id)
+
     # Create simulator
     sim = FirewallSimulator(
         firewall_id=f"instance-{request.instance_id}",
         firewall_name=f"Instance {request.instance_id}"
     )
-    
+
     # Set interfaces
     sim.set_interfaces(request.interfaces)
     
@@ -209,14 +215,17 @@ async def simulate_single_firewall(
 @router.post("/simulate/test-suite", response_model=TestSuiteResponse)
 async def run_test_suite(
     request: TestSuiteRequest,
-    user_id: int = Depends(require_auth)
+    user_id: int = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
 ):
     """
     Run a comprehensive test suite against a firewall configuration.
-    
+
     Tests can be marked as 'critical' - if any critical test fails,
     deployment should be blocked.
     """
+    await ensure_instance_access(db, request.instance_id, user_id)
+
     # Create simulator
     sim = FirewallSimulator(
         firewall_id=f"instance-{request.instance_id}",
@@ -457,13 +466,16 @@ async def get_all_test_suites(user_id: int = Depends(require_auth)):
 @router.post("/simulate/visual")
 async def get_visual_simulation_data(
     request: SimulationRequest,
-    user_id: int = Depends(require_auth)
+    user_id: int = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
 ):
     """
     Get data for visual packet flow simulation.
-    
+
     Returns step-by-step data for animating packet flow through rules.
     """
+    await ensure_instance_access(db, request.instance_id, user_id)
+
     # Run simulation
     sim = FirewallSimulator(
         firewall_id=f"instance-{request.instance_id}",

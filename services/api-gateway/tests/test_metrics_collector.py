@@ -629,6 +629,13 @@ async def _dashboard(dashboard_client: AsyncClient, instance_id: int):
         json={"username": "metricsadmin", "password": "metricsadminpass"},
     )
     assert login.status_code == 200
+    # Instance-scoped reads require the caller to hold the instance.
+    async with TestSessionLocal() as session:
+        user = await session.scalar(
+            select(User).where(User.id == login.json()["user"]["id"])
+        )
+        user.instances = [instance_id]
+        await session.commit()
     return await dashboard_client.get(
         f"/api/v1/metrics/dashboard/{instance_id}",
         headers={"Authorization": f"Bearer {login.json()['access_token']}"},

@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.database import get_db
-from shared.models import Instance, NetworkInterface, User
+from shared.models import NetworkInterface
 from shared.schemas import (
     InterfaceApplyRequest,
     InterfaceApplyResultResponse,
@@ -34,28 +34,11 @@ from utils.agent_client import (
     log_agent_dispatch,
 )
 
+from .access import ensure_instance_access
+
 router = APIRouter()
 
 AGENT_SERVICE = "node"  # key in Instance.config["agent_endpoints"]
-
-
-async def _instance_for_user(
-    db: AsyncSession, instance_id: int, user_id: int
-) -> Instance:
-    """Load the instance, enforcing the same access rules as instances.py."""
-    user = await db.scalar(select(User).where(User.id == user_id))
-    if not user:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
-
-    instance = await db.scalar(select(Instance).where(Instance.id == instance_id))
-    if not instance:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Instance not found")
-
-    if user.role != "superadmin" and instance_id not in (user.instances or []):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this instance"
-        )
-    return instance
 
 
 async def _interface_or_404(db: AsyncSession, interface_id: int) -> NetworkInterface:
@@ -183,7 +166,7 @@ async def list_interfaces(
     db: AsyncSession = Depends(get_db),
 ):
     """Configured (desired-state) interfaces for an instance."""
-    await _instance_for_user(db, instance_id, user_id)
+    await ensure_instance_access(db, instance_id, user_id)
     interfaces = (
         await db.scalars(
             select(NetworkInterface)
@@ -206,7 +189,7 @@ async def create_interface(
     db: AsyncSession = Depends(get_db),
 ):
     """Add an interface to the instance's desired configuration."""
-    await _instance_for_user(db, instance_id, user_id)
+    await ensure_instance_access(db, instance_id, user_id)
 
     existing = await db.scalar(
         select(NetworkInterface).where(
@@ -245,7 +228,7 @@ async def update_interface(
 ):
     """Update desired state for one interface (apply separately)."""
     interface = await _interface_or_404(db, interface_id)
-    await _instance_for_user(db, interface.instance_id, user_id)
+    await ensure_instance_access(db, interface.instance_id, user_id)
 
     update_data = data.model_dump(exclude_unset=True)
     if update_data.get("name") and update_data["name"] != interface.name:
@@ -286,7 +269,7 @@ async def delete_interface(
 ):
     """Remove an interface from the instance's desired configuration."""
     interface = await _interface_or_404(db, interface_id)
-    await _instance_for_user(db, interface.instance_id, user_id)
+    await ensure_instance_access(db, interface.instance_id, user_id)
 
     await db.delete(interface)
     await db.commit()
@@ -308,7 +291,7 @@ async def live_interfaces(
     db: AsyncSession = Depends(get_db),
 ):
     """Live interface state as reported by the instance's node agent."""
-    await _instance_for_user(db, instance_id, user_id)
+    await ensure_instance_access(db, instance_id, user_id)
     try:
         result = await agent_request(db, instance_id, "GET", "/interfaces", service=AGENT_SERVICE)
     except AgentConnectionError as exc:
@@ -340,7 +323,7 @@ async def refresh_interfaces(
     and audit-log the refresh. Applying the refreshed state stays an
     explicit /interfaces/{instance_id}/apply call.
     """
-    await _instance_for_user(db, instance_id, user_id)
+    await ensure_instance_access(db, instance_id, user_id)
 
     try:
         result = await agent_request(db, instance_id, "GET", "/interfaces", service=AGENT_SERVICE)
@@ -430,7 +413,7 @@ async def apply_interfaces(
     probe results and netplan outcome (accepted/reverted/error) are
     relayed verbatim in the response.
     """
-    await _instance_for_user(db, instance_id, user_id)
+    await ensure_instance_access(db, instance_id, user_id)
 
     configured = (
         await db.scalars(

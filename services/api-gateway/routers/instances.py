@@ -15,6 +15,7 @@ from shared.schemas import (
 )
 from shared.security import require_auth, require_admin
 from shared.audit_logger import log_audit
+from .access import ensure_instance_access
 
 router = APIRouter()
 
@@ -104,25 +105,7 @@ async def get_instance(
     db: AsyncSession = Depends(get_db)
 ):
     """Get instance details"""
-    # Verify user has access
-    result = await db.execute(select(User).where(User.id == user_id))
-    user = result.scalar_one()
-    
-    if user.role != "superadmin" and instance_id not in (user.instances or []):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied to this instance"
-        )
-    
-    result = await db.execute(select(Instance).where(Instance.id == instance_id))
-    instance = result.scalar_one_or_none()
-    
-    if not instance:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Instance not found"
-        )
-    
+    instance = await ensure_instance_access(db, instance_id, user_id)
     return InstanceResponse.model_validate(instance)
 
 @router.patch("/{instance_id}", response_model=InstanceResponse)
@@ -133,15 +116,8 @@ async def update_instance(
     db: AsyncSession = Depends(get_db)
 ):
     """Update instance configuration"""
-    result = await db.execute(select(Instance).where(Instance.id == instance_id))
-    instance = result.scalar_one_or_none()
-    
-    if not instance:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Instance not found"
-        )
-    
+    instance = await ensure_instance_access(db, instance_id, user_id)
+
     update_data = data.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(instance, field, value)
@@ -161,14 +137,7 @@ async def delete_instance(
     db: AsyncSession = Depends(get_db)
 ):
     """Remove an instance from management"""
-    result = await db.execute(select(Instance).where(Instance.id == instance_id))
-    instance = result.scalar_one_or_none()
-    
-    if not instance:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Instance not found"
-        )
+    instance = await ensure_instance_access(db, instance_id, user_id)
 
     dependents = await count_instance_dependents(db, instance_id)
     if dependents:
@@ -222,20 +191,7 @@ async def reveal_instance_api_key(
     The key is generated at creation time and never included in instance
     listings; agents (dns, node, ...) authenticate with it.
     """
-    user = await db.scalar(select(User).where(User.id == user_id))
-    instance = await db.scalar(select(Instance).where(Instance.id == instance_id))
-
-    if not instance:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Instance not found"
-        )
-
-    if user and user.role != "superadmin" and instance_id not in (user.instances or []):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied to this instance"
-        )
+    instance = await ensure_instance_access(db, instance_id, user_id)
 
     await log_audit(
         db=db,

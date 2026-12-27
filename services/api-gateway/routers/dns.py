@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.audit_logger import log_audit
 from shared.database import get_db
-from shared.models import DNSRecord, DNSServer, DNSZone, DNSZoneSlave, Instance
+from shared.models import DNSRecord, DNSServer, DNSZone, DNSZoneSlave
 from utils.agent_client import AgentClientError
 from utils.dns_dispatch import (
     apply_dns_config,
@@ -46,6 +46,7 @@ from shared.schemas import (
 from shared.security import require_admin, require_auth
 
 from shared.models import DNSTSIGKey, DNSSECKey
+from .access import ensure_instance_access
 
 router = APIRouter()
 
@@ -148,7 +149,7 @@ async def list_servers(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
+    await ensure_instance_access(db, instance_id, user_id)
     result = await db.execute(
         select(DNSServer).where(DNSServer.instance_id == instance_id).order_by(DNSServer.id)
     )
@@ -177,9 +178,7 @@ async def create_server(
     user_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    instance = await db.execute(select(Instance).where(Instance.id == instance_id))
-    if not instance.scalar_one_or_none():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Instance not found")
+    await ensure_instance_access(db, instance_id, user_id)
 
     server = DNSServer(
         instance_id=instance_id,
@@ -219,11 +218,11 @@ async def get_server(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
     result = await db.execute(select(DNSServer).where(DNSServer.id == server_id))
     server = result.scalar_one_or_none()
     if not server:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS server not found")
+    await ensure_instance_access(db, server.instance_id, user_id)
     count_result = await db.execute(
         select(func.count(DNSZone.id)).where(DNSZone.server_id == server.id)
     )
@@ -244,6 +243,8 @@ async def update_server(
     server = result.scalar_one_or_none()
     if not server:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS server not found")
+
+    await ensure_instance_access(db, server.instance_id, user_id)
 
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(server, field, value)
@@ -273,6 +274,7 @@ async def delete_server(
     server = result.scalar_one_or_none()
     if not server:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS server not found")
+    await ensure_instance_access(db, server.instance_id, user_id)
     instance_id = server.instance_id
     await db.delete(server)
     await db.commit()
@@ -299,6 +301,8 @@ async def server_action(
     server = result.scalar_one_or_none()
     if not server:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS server not found")
+
+    await ensure_instance_access(db, server.instance_id, user_id)
 
     allowed = {"start", "stop", "reload", "apply"}
     if action not in allowed:
@@ -350,7 +354,7 @@ async def list_zones(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
+    await ensure_instance_access(db, await _server_instance_id(db, server_id), user_id)
     result = await db.execute(
         select(DNSZone).where(DNSZone.server_id == server_id).order_by(DNSZone.id)
     )
@@ -383,6 +387,8 @@ async def create_zone(
     server = server_result.scalar_one_or_none()
     if not server:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS server not found")
+
+    await ensure_instance_access(db, server.instance_id, user_id)
 
     zone = DNSZone(
         server_id=server_id,
@@ -444,6 +450,10 @@ async def create_reverse_zone(
     db: AsyncSession = Depends(get_db),
 ):
     zone_name = _reverse_zone_name(data.network)
+    server_instance_id = await _server_instance_id(db, server_id)
+    if server_instance_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS server not found")
+    await ensure_instance_access(db, server_instance_id, user_id)
     payload = DNSZoneCreate(
         name=zone_name,
         zone_type=DNSZoneType.MASTER,
@@ -488,11 +498,11 @@ async def get_zone(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
     result = await db.execute(select(DNSZone).where(DNSZone.id == zone_id))
     zone = result.scalar_one_or_none()
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS zone not found")
+    await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
     count_result = await db.execute(
         select(func.count(DNSRecord.id)).where(DNSRecord.zone_id == zone.id)
     )
@@ -514,6 +524,7 @@ async def update_zone(
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS zone not found")
 
+    await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(zone, field, value)
     zone.serial = _serial_from_now()
@@ -545,6 +556,7 @@ async def delete_zone(
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS zone not found")
     instance_id = await _zone_instance_id(db, zone_id)
+    await ensure_instance_access(db, instance_id, user_id)
     await db.delete(zone)
     await db.commit()
     _schedule_apply(background_tasks, instance_id)
@@ -569,6 +581,7 @@ async def sign_zone(
     zone = result.scalar_one_or_none()
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS zone not found")
+    await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
     zone.dnssec_enabled = True
 
     existing_keys_result = await db.execute(
@@ -636,6 +649,7 @@ async def unsign_zone(
     zone = result.scalar_one_or_none()
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS zone not found")
+    await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
     zone.dnssec_enabled = False
     zone.dnssec_ds_record = None
     existing_keys_result = await db.execute(
@@ -665,7 +679,7 @@ async def list_dnssec_keys(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
+    await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
     result = await db.execute(
         select(DNSSECKey).where(DNSSECKey.zone_id == zone_id).order_by(DNSSECKey.id.desc())
     )
@@ -684,6 +698,8 @@ async def dnssec_rollover(
     zone = zone_result.scalar_one_or_none()
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS zone not found")
+
+    await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
 
     key_type = data.key_type.upper()
     if key_type not in {"KSK", "ZSK"}:
@@ -744,7 +760,7 @@ async def list_records(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
+    await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
     result = await db.execute(
         select(DNSRecord).where(DNSRecord.zone_id == zone_id).order_by(DNSRecord.id)
     )
@@ -763,6 +779,8 @@ async def create_record(
     zone = zone_result.scalar_one_or_none()
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS zone not found")
+
+    await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
 
     record = DNSRecord(
         zone_id=zone_id,
@@ -813,6 +831,8 @@ async def bulk_import_records(
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS zone not found")
 
+    await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
+
     records: List[DNSRecord] = []
     for item in data.records:
         record = DNSRecord(
@@ -862,6 +882,8 @@ async def bulk_update_records(
     zone = zone_result.scalar_one_or_none()
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS zone not found")
+
+    await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
 
     result = await db.execute(
         select(DNSRecord)
@@ -922,6 +944,8 @@ async def bulk_delete_records(
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS zone not found")
 
+    await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
+
     result = await db.execute(
         select(DNSRecord)
         .where(DNSRecord.id.in_(data.record_ids), DNSRecord.zone_id == zone_id)
@@ -976,6 +1000,7 @@ async def create_ptr_record(
     zone = zone_result.scalar_one_or_none()
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS zone not found")
+    await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
     if not zone.is_reverse:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1033,6 +1058,7 @@ async def update_record(
     record = record_result.scalar_one_or_none()
     if not record:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS record not found")
+    await ensure_instance_access(db, await _record_instance_id(db, record), user_id)
     if record.is_system:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1087,6 +1113,7 @@ async def delete_record(
     record = record_result.scalar_one_or_none()
     if not record:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS record not found")
+    await ensure_instance_access(db, await _record_instance_id(db, record), user_id)
     if record.is_system:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1124,7 +1151,7 @@ async def list_zone_slaves(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
+    await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
     result = await db.execute(
         select(DNSZoneSlave).where(DNSZoneSlave.zone_id == zone_id).order_by(DNSZoneSlave.id)
     )
@@ -1137,7 +1164,7 @@ async def list_tsig_keys(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
+    await ensure_instance_access(db, await _server_instance_id(db, server_id), user_id)
     result = await db.execute(
         select(DNSTSIGKey).where(DNSTSIGKey.server_id == server_id).order_by(DNSTSIGKey.id)
     )
@@ -1160,6 +1187,8 @@ async def create_tsig_key(
     server = server_result.scalar_one_or_none()
     if not server:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS server not found")
+
+    await ensure_instance_access(db, server.instance_id, user_id)
 
     key = DNSTSIGKey(
         server_id=server_id,
@@ -1198,6 +1227,8 @@ async def rotate_tsig_key(
     if not key:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="TSIG key not found")
 
+    await ensure_instance_access(db, await _server_instance_id(db, key.server_id), user_id)
+
     key.algorithm = data.algorithm.value
     key.secret = _generate_tsig_secret(data.algorithm.value)
     key.rotated_at = datetime.utcnow()
@@ -1231,6 +1262,8 @@ async def delete_tsig_key(
     key = key_result.scalar_one_or_none()
     if not key:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="TSIG key not found")
+
+    await ensure_instance_access(db, await _server_instance_id(db, key.server_id), user_id)
 
     key.is_active = False
     key.rotated_at = datetime.utcnow()

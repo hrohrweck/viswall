@@ -86,7 +86,7 @@ async def setup_database():
 
 
 @pytest_asyncio.fixture
-async def instance():
+async def instance(admin_user):
     async with TestSessionLocal() as session:
         item = Instance(
             name="fw-dispatch-instance",
@@ -98,6 +98,10 @@ async def instance():
             config={"agent_endpoints": {"firewall": "http://firewall-agent:8081"}},
         )
         session.add(item)
+        await session.flush()
+        # Instance-scoped reads require the caller to hold the instance.
+        admin = await session.scalar(select(User).where(User.id == admin_user.id))
+        admin.instances = [item.id]
         await session.commit()
         await session.refresh(item)
         yield item
