@@ -24,6 +24,7 @@ from viswall_node_agent.netcfg import (
 )
 from viswall_node_agent.payloads import (
     ApplyRequest,
+    ApplyResult,
     InterfaceConfig,
     LiveAddress,
     LiveInterface,
@@ -466,6 +467,33 @@ def test_guardrail_refuses_interface_absent_from_netplan(tmp_path):
     check_wan_guardrails(make_guardrail_ctx([], present, netplan_dir=str(netplan_dir)))
 
 
+def test_guardrail_fails_closed_when_netplan_unparseable(tmp_path):
+    netplan_dir = tmp_path / "netplan"
+    netplan_dir.mkdir()
+    # 2-space indentation: the 4-space-assuming parser finds no interfaces.
+    (netplan_dir / "01-netcfg.yaml").write_text(
+        "network:\n  version: 2\n  ethernets:\n  ens18:\n    dhcp4: true\n"
+    )
+
+    ctx = make_guardrail_ctx(
+        [], [InterfaceConfig(name="ens18", config_type="dhcp")],
+        netplan_dir=str(netplan_dir),
+    )
+    with pytest.raises(WanGuardrailRefused, match="no interface names could be parsed"):
+        check_wan_guardrails(ctx)
+
+
+def test_guardrail_ignores_empty_netplan_dir(tmp_path):
+    netplan_dir = tmp_path / "netplan"
+    netplan_dir.mkdir()
+
+    ctx = make_guardrail_ctx(
+        [], [InterfaceConfig(name="ens18", config_type="dhcp")],
+        netplan_dir=str(netplan_dir),
+    )
+    check_wan_guardrails(ctx)  # no yaml files: documented no-guard behavior
+
+
 def test_guardrail_refuses_persisted_wan_and_default_route_drop():
     old_with_wan = (
         "network:\n  version: 2\n  ethernets:\n"
@@ -798,6 +826,135 @@ def test_hard_guardrail_not_bypassed_by_force(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Live apply (non-try-mode)
+# ---------------------------------------------------------------------------
+
+
+def _patch_apply_env(monkeypatch, apply_args, fail_prefix=None):
+    """Patch run_ip for non-try applies: discovery JSONs, record step argvs.
+
+    Apply steps whose argv starts with fail_prefix fail with rc 1.
+    """
+    import viswall_node_agent.netcfg as netcfg_module
+
+    async def fake_run_ip(config, *args):
+        if args[0] == "-j":
+            if "addr" in args:
+                return 0, json.dumps([{
+                    "ifname": "ens18",
+                    "flags": ["BROADCAST", "MULTICAST", "UP"],
+                    "mtu": 1500,
+                    "operstate": "UP",
+                    "address": "aa:bb:cc:dd:ee:ff",
+                    "addr_info": [
+                        {"family": "inet", "local": "10.0.0.5", "prefixlen": 24}
+                    ],
+                }]), ""
+            if "route" in args:
+                return 0, json.dumps(
+                    [{"dst": "default", "gateway": "10.0.0.1", "dev": "ens18"}]
+                ), ""
+            if "link" in args:
+                return 0, json.dumps([{"ifname": "ens18", "mtu": 1500}]), ""
+            raise AssertionError(f"unexpected -j args: {args}")
+        apply_args.append(list(args))
+        if fail_prefix and tuple(args[:len(fail_prefix)]) == tuple(fail_prefix):
+            return 1, "", "RTNETLINK answers: Operation not permitted"
+        return 0, "", ""
+
+    monkeypatch.setattr(netcfg_module, "run_ip", fake_run_ip)
+
+
+def _three_step_request():
+    # force bypasses only the soft guard; hard WAN guardrails still run.
+    return ApplyRequest(
+        interfaces=[static(ip="10.9.9.9", gw="10.0.0.1", mtu=9000)],
+        force=True,
+    )
+
+
+_THREE_STEP_PLAN = [
+    ["addr", "replace", "10.9.9.9/24", "dev", "ens18"],
+    ["addr", "del", "10.0.0.5/24", "dev", "ens18"],
+    ["link", "set", "dev", "ens18", "mtu", "9000"],
+]
+
+
+def test_apply_stops_at_first_failed_step_and_skips_netplan(tmp_path, monkeypatch):
+    import viswall_node_agent.netcfg as netcfg_module
+
+    netplan_dir = _write_ens18_netplan_dir(tmp_path)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    cfg = make_config(netplan_dir=str(netplan_dir), state_dir=str(state_dir))
+    netplan_path = netplan_dir / "60-viswall.yaml"
+    before = netplan_path.read_text()
+
+    apply_args: list[list[str]] = []
+    _patch_apply_env(monkeypatch, apply_args, fail_prefix=["addr", "del"])
+
+    result = asyncio.run(netcfg_module.apply_interfaces(cfg, _three_step_request()))
+
+    # Step 2 of 3 (the stale-address `addr del`) fails: step 3 never runs.
+    assert apply_args == _THREE_STEP_PLAN[:2]
+    assert result.success is False
+    assert [c.ok for c in result.changes] == [True, False]
+    assert result.netplan_written is False
+    assert netplan_path.read_text() == before
+
+
+def test_apply_all_steps_pass_writes_netplan(tmp_path, monkeypatch):
+    import viswall_node_agent.netcfg as netcfg_module
+
+    netplan_dir = _write_ens18_netplan_dir(tmp_path)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    cfg = make_config(netplan_dir=str(netplan_dir), state_dir=str(state_dir))
+
+    apply_args: list[list[str]] = []
+    _patch_apply_env(monkeypatch, apply_args)
+
+    request = _three_step_request()
+    result = asyncio.run(netcfg_module.apply_interfaces(cfg, request))
+
+    assert apply_args == _THREE_STEP_PLAN
+    assert result.success is True
+    assert result.netplan_written is True
+    assert (netplan_dir / "60-viswall.yaml").read_text() == render_netplan(
+        request.interfaces
+    )
+
+
+def test_apply_fails_closed_when_netplan_dir_unreadable(tmp_path, monkeypatch):
+    import pathlib
+
+    import viswall_node_agent.netcfg as netcfg_module
+
+    netplan_dir = _write_ens18_netplan_dir(tmp_path)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    cfg = make_config(netplan_dir=str(netplan_dir), state_dir=str(state_dir))
+
+    apply_args: list[list[str]] = []
+    _patch_apply_env(monkeypatch, apply_args)
+
+    real_iterdir = pathlib.Path.iterdir
+
+    def iterdir_permission_denied(path):
+        # Stat-able but not listable, like a restricted bind mount.
+        if path == netplan_dir:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_iterdir(path)
+
+    monkeypatch.setattr(pathlib.Path, "iterdir", iterdir_permission_denied)
+
+    with pytest.raises(WanGuardrailRefused, match="cannot list netplan"):
+        asyncio.run(netcfg_module.apply_interfaces(cfg, _three_step_request()))
+
+    assert apply_args == []
+
+
+# ---------------------------------------------------------------------------
 # API-level error mapping
 # ---------------------------------------------------------------------------
 
@@ -834,3 +991,46 @@ def test_api_apply_maps_guardrail_to_400_and_soft_guard_to_409(monkeypatch):
         headers={"X-Instance-Key": "test-key"},
     )
     assert response.status_code == 409
+
+
+def test_concurrent_applies_do_not_interleave(monkeypatch):
+    import httpx
+
+    import viswall_node_agent.api as api_module
+
+    cfg = make_config(instance_api_key="test-key")
+    monkeypatch.setattr(api_module, "config", cfg)
+
+    one_apply = [
+        ["addr", "replace", "10.9.9.9/24", "dev", "ens18"],
+        ["addr", "del", "10.0.0.5/24", "dev", "ens18"],
+        ["link", "set", "dev", "ens18", "mtu", "9000"],
+    ]
+    commands: list[list[str]] = []
+
+    async def fake_apply(config, request):
+        for argv in one_apply:
+            # Real subprocess spawns suspend the caller; the fake must too,
+            # so two unlocked applies can actually interleave.
+            await asyncio.sleep(0)
+            commands.append(list(argv))
+        return ApplyResult(success=True, message="ok")
+
+    monkeypatch.setattr(api_module, "apply_interfaces", fake_apply)
+
+    headers = {"X-Instance-Key": "test-key"}
+    payload = {"interfaces": [], "try_mode": False}
+
+    async def run_both():
+        transport = httpx.ASGITransport(app=api_module.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await asyncio.gather(
+                client.post("/interfaces/apply", json=payload, headers=headers),
+                client.post("/interfaces/apply", json=payload, headers=headers),
+            )
+
+    responses = asyncio.run(run_both())
+
+    assert [r.status_code for r in responses] == [200, 200]
+    # Both sequences are whole: no apply B command sits between apply A's.
+    assert commands == one_apply * 2

@@ -7,6 +7,7 @@ unauthenticated for container liveness probes.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 from contextlib import asynccontextmanager
@@ -29,6 +30,22 @@ from viswall_node_agent.stats import read_interface_counters
 logger = logging.getLogger(__name__)
 
 config: AgentConfig = load_config()
+
+# Serializes POST /interfaces/apply: concurrent applies would interleave
+# `ip` commands and the netplan write. Keyed by the running loop because
+# starlette's TestClient spins a fresh portal/loop per request when not
+# context-managed, and a plain module-level asyncio.Lock binds to the
+# first loop and later raises "bound to a different event loop";
+# production runs one loop, so all real requests share one lock.
+_apply_locks: Dict[int, asyncio.Lock] = {}
+
+
+def _apply_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _apply_locks.get(id(loop))
+    if lock is None:
+        lock = _apply_locks[id(loop)] = asyncio.Lock()
+    return lock
 
 
 async def require_instance_key(
@@ -91,11 +108,12 @@ async def apply_interface_config(
     request: ApplyRequest,
     _: None = Depends(require_instance_key),
 ) -> ApplyResult:
-    try:
-        return await apply_interfaces(config, request)
-    except PlanRefused as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except WanGuardrailRefused as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    async with _apply_lock():
+        try:
+            return await apply_interfaces(config, request)
+        except PlanRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except WanGuardrailRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
