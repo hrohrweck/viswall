@@ -169,24 +169,31 @@ class TestMailCounters:
         assert mail_agent._mail_counters() == dict(ZERO)
 
 
+@pytest.fixture()
+def auth(monkeypatch):
+    """Set the agent's instance key and return the matching header."""
+    monkeypatch.setattr(mail_agent, "INSTANCE_API_KEY", "test-key-123")
+    return {"X-Instance-Key": "test-key-123"}
+
+
 class TestStatsEndpoint:
-    def test_stats_returns_queue_length_and_mail_counters(self, monkeypatch):
+    def test_stats_returns_queue_length_and_mail_counters(self, auth, monkeypatch):
         counters = {"received": 7, "delivered": 5, "rejected_spam": 1, "rejected_virus": 0}
         monkeypatch.setattr(mail_agent, "_mail_counters", lambda: counters)
         monkeypatch.setattr(mail_agent, "_queue_length", lambda: 4)
 
         client = TestClient(mail_agent.app)
-        response = client.get("/stats")
+        response = client.get("/stats", headers=auth)
 
         assert response.status_code == 200
         assert response.json() == {"queue_length": 4, "mail": counters}
 
-    def test_stats_reports_mail_null_when_counters_unavailable(self, monkeypatch):
+    def test_stats_reports_mail_null_when_counters_unavailable(self, auth, monkeypatch):
         monkeypatch.setattr(mail_agent, "_mail_counters", lambda: None)
         monkeypatch.setattr(mail_agent, "_queue_length", lambda: 0)
 
         client = TestClient(mail_agent.app)
-        response = client.get("/stats")
+        response = client.get("/stats", headers=auth)
 
         assert response.status_code == 200
         assert response.json() == {"queue_length": 0, "mail": None}

@@ -57,6 +57,10 @@ except ImportError:  # pragma: no cover - fastapi is a runtime dependency
 
 _WG_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
 
+# Serializes apply/start/stop: worker-thread manager work, so an unlocked
+# restart could resurrect a unit a concurrent stop just disabled.
+_apply_lock = asyncio.Lock()
+
 
 if FASTAPI_AVAILABLE:
     app = FastAPI(title="Viswall VPN Agent", version="1.0.0")
@@ -177,60 +181,64 @@ if FASTAPI_AVAILABLE:
 
         On a failed unit restart the manager restores the ``.viswall-backup``
         file and restarts the unit with it before raising; the caller
-        surfaces that as a 500 with the stderr detail.
+        surfaces that as a 500 with the stderr detail. Serialized against
+        start/stop by ``_apply_lock``.
         """
-        _require_wireguard(request.protocol)
-        model = WgClientConfig(
-            address=request.address,
-            endpoint=request.endpoint,
-            peer_public_key=request.peer_public_key,
-            allowed_ips=request.allowed_ips,
-            private_key=request.private_key,
-            persistent_keepalive=request.persistent_keepalive,
-        )
-        try:
-            await asyncio.to_thread(manager.apply, model)
-        except WgApplyError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-        except WgClientError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-        return {
-            "applied": True,
-            "name": request.name,
-            "interface": manager.interface,
-            "service": manager.wg_service,
-            "config_path": str(manager.config_path),
-        }
+        async with _apply_lock:
+            _require_wireguard(request.protocol)
+            model = WgClientConfig(
+                address=request.address,
+                endpoint=request.endpoint,
+                peer_public_key=request.peer_public_key,
+                allowed_ips=request.allowed_ips,
+                private_key=request.private_key,
+                persistent_keepalive=request.persistent_keepalive,
+            )
+            try:
+                await asyncio.to_thread(manager.apply, model)
+            except WgApplyError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            except WgClientError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            return {
+                "applied": True,
+                "name": request.name,
+                "interface": manager.interface,
+                "service": manager.wg_service,
+                "config_path": str(manager.config_path),
+            }
 
     @app.post("/vpn/start")
     async def vpn_start(request: VpnUnitRequest):
         """start = ``systemctl enable`` + ``systemctl start`` (state-sync rule)."""
-        _require_wireguard(request.protocol)
-        try:
-            await asyncio.to_thread(manager.start)
-        except WgUnitError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-        return {
-            "success": True,
-            "action": "start",
-            "service": manager.wg_service,
-            "name": request.name,
-        }
+        async with _apply_lock:
+            _require_wireguard(request.protocol)
+            try:
+                await asyncio.to_thread(manager.start)
+            except WgUnitError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            return {
+                "success": True,
+                "action": "start",
+                "service": manager.wg_service,
+                "name": request.name,
+            }
 
     @app.post("/vpn/stop")
     async def vpn_stop(request: VpnUnitRequest):
         """stop = ``systemctl disable`` + ``systemctl stop`` (state-sync rule)."""
-        _require_wireguard(request.protocol)
-        try:
-            await asyncio.to_thread(manager.stop)
-        except WgUnitError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-        return {
-            "success": True,
-            "action": "stop",
-            "service": manager.wg_service,
-            "name": request.name,
-        }
+        async with _apply_lock:
+            _require_wireguard(request.protocol)
+            try:
+                await asyncio.to_thread(manager.stop)
+            except WgUnitError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            return {
+                "success": True,
+                "action": "stop",
+                "service": manager.wg_service,
+                "name": request.name,
+            }
 
     @app.get("/vpn/status")
     async def vpn_status():

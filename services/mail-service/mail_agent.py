@@ -167,7 +167,7 @@ def health():
 
 
 @app.get("/stats")
-def stats():
+def stats(_: None = Depends(_require_instance_key)):
     counters = _mail_counters()
     return {
         "queue_length": _queue_length(),
@@ -287,7 +287,7 @@ def get_logs(
 
 
 @app.post("/reload")
-def reload():
+def reload(_: None = Depends(_require_instance_key)):
     rc, out = _run(["exim4", "-C", EXIM_CONF, "-bV"])
     if rc != 0:
         return {"reloaded": False, "error": "exim config invalid", "detail": out}

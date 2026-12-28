@@ -356,7 +356,7 @@ class _FakeStatsClient:
     async def __aexit__(self, *exc_info):
         return False
 
-    async def get(self, url):
+    async def get(self, url, headers=None):
         assert url == "http://mail-agent.internal:9000/stats"
         return _FakeStatsResponse(self._payload)
 
@@ -438,6 +438,36 @@ class _FakeNodeStatsClient:
     async def get(self, url, headers=None):
         self.requests.append({"url": url, "headers": headers or {}})
         return _FakeStatsResponse(self._payload)
+
+
+async def test_mail_stats_request_sends_instance_key_header(
+    monkeypatch, inactive_instance
+):
+    """The mail fetch is X-Instance-Key protected on the agent like the
+    node/vpn fetches: the request must carry the instance key header."""
+    import httpx
+    from metrics_collector import _mail_stats
+
+    monkeypatch.setattr(
+        "utils.agent_client.get_instance_endpoint",
+        AsyncMock(return_value="http://mail-agent.internal:9000"),
+    )
+    payload = {
+        "queue_length": 4,
+        "mail": {"received": 10, "delivered": 9, "rejected_spam": 2, "rejected_virus": 1},
+    }
+    fake_client = _FakeNodeStatsClient(payload)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: fake_client)
+
+    async with TestSessionLocal() as db:
+        assert await _mail_stats(db, inactive_instance) == _cum(10, 9, 2, 1, queue=4)
+
+    assert fake_client.requests == [
+        {
+            "url": "http://mail-agent.internal:9000/stats",
+            "headers": {"X-Instance-Key": TEST_INSTANCE_KEY},
+        }
+    ]
 
 
 async def test_node_stats_configured_stores_per_instance_counters(

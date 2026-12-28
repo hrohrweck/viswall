@@ -13,6 +13,7 @@ import asyncio
 import os
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -56,9 +57,15 @@ def _conf_path(fake_etc: Path) -> str:
 
 class TestApplyRulesetUnit:
     def test_failed_validation_never_deletes_or_applies(
-        self, subprocess_fake, fake_etc: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        subprocess_fake,
+        fake_etc: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
     ) -> None:
         monkeypatch.delenv("VALIDATION_MODE", raising=False)
+        monkeypatch.setenv("STATE_DIR", str(tmp_path))
+        (fake_etc / "nftables.conf").write_text("OLD RULESET\n")
         subprocess_fake.on(
             lambda c: "-c" in c, rc=1, err=b"line 5: syntax error"
         )
@@ -70,6 +77,11 @@ class TestApplyRulesetUnit:
             ["/usr/bin/unshare", "-n", "true"],
             ["/usr/bin/unshare", "-n", "nft", "-c", "-f", _conf_path(fake_etc)],
         ]
+        # The rejected ruleset was written to disk before validation; a failed
+        # validation must restore the last-good conf — persist.service loads
+        # this file at the next boot, so the rejected ruleset may not survive.
+        assert (tmp_path / "nftables.conf.last-good").read_text() == "OLD RULESET\n"
+        assert (fake_etc / "nftables.conf").read_text() == "OLD RULESET\n"
 
     def test_success_swaps_table_in_order(
         self, subprocess_fake, fake_etc: Path, monkeypatch: pytest.MonkeyPatch
@@ -224,6 +236,64 @@ class TestApplyFlowHttp:
         assert response.status_code == 500
         assert "snapshot failed" in response.json()["detail"]
         assert subprocess_fake.calls("nft") == []
+
+    def test_concurrent_applies_do_not_interleave(
+        self,
+        auth_headers: dict,
+        api_state_dir: Path,
+        subprocess_fake,
+        fake_etc: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """T10: two concurrent applies are serialized by the apply lock.
+
+        Without the lock, the yield points (snapshot thread hop, every fake
+        spawn below) let apply B run its delete/load between apply A's — the
+        command list would interleave. Routing is out of scope here, so it is
+        stubbed to a no-op.
+        """
+        self._mock_snapshot(monkeypatch)
+        monkeypatch.delenv("VALIDATION_MODE", raising=False)
+        subprocess_fake.on(lambda c: "-c" in c, rc=0)
+        subprocess_fake.on(lambda c: c[0] == "nft" and c[1] == "delete", rc=0)
+        subprocess_fake.on(lambda c: c[0] == "nft" and c[1] == "-f", rc=0)
+
+        # Real subprocess spawns suspend the caller; the plain fake does not.
+        # Yield to the loop on every spawn so two unlocked applies really can
+        # interleave — otherwise this test would pass even without the lock.
+        async def yielding_spawn(binary, *args, **kwargs):
+            await asyncio.sleep(0)
+            return await subprocess_fake(binary, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", yielding_spawn)
+        monkeypatch.setattr(asyncio, "create_subprocess_shell", yielding_spawn)
+
+        async def _noop_routing(_rules):
+            return True
+
+        monkeypatch.setattr(api_module.agent.routing, "apply_routing", _noop_routing)
+
+        payload = {"interfaces": [], "rules": [], "nat_rules": [], "routing_rules": []}
+
+        async def run_both():
+            transport = httpx.ASGITransport(app=api_module.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+                return await asyncio.gather(
+                    ac.post("/firewall/apply", json=payload, headers=auth_headers),
+                    ac.post("/firewall/apply", json=payload, headers=auth_headers),
+                )
+
+        responses = asyncio.run(run_both())
+
+        assert [r.status_code for r in responses] == [200, 200]
+        one_apply = [
+            ["/usr/bin/unshare", "-n", "true"],
+            ["/usr/bin/unshare", "-n", "nft", "-c", "-f", _conf_path(fake_etc)],
+            ["nft", "delete", "table", "inet", "viswall"],
+            ["nft", "-f", _conf_path(fake_etc)],
+        ]
+        # Both sequences are whole: no apply B command sits between apply A's.
+        assert subprocess_fake.commands == one_apply * 2
 
 
 def _raising_snapshot(state_dir: str) -> str:

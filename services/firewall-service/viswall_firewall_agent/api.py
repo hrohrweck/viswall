@@ -112,6 +112,24 @@ _SOURCE_TYPES = {"host", "network", "range"}
 #: element statement — anything else is an injection vector).
 _TIMEOUT_RE = re.compile(r"^\d+(s|m|h|d)$")
 
+#: Serializes every mutating endpoint (apply/rollback/qos/block). Two
+#: concurrent applies would interleave the delete-table/load sequence and
+#: corrupt the live table; a concurrent /block would vanish when apply
+#: deletes the viswall table. Keyed by the running loop: production runs a
+#: single loop, so all requests share one lock — a plain module-level
+#: asyncio.Lock cannot be used because starlette's TestClient starts a fresh
+#: event loop per request, and a loop-bound lock then raises
+#: "bound to a different event loop" in every later test.
+_apply_locks: Dict[int, asyncio.Lock] = {}
+
+
+def _apply_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _apply_locks.get(id(loop))
+    if lock is None:
+        lock = _apply_locks[id(loop)] = asyncio.Lock()
+    return lock
+
 
 def _validate_block_ip(value: str) -> str:
     try:
@@ -627,17 +645,18 @@ if FASTAPI_AVAILABLE:
 
     @app.post("/firewall/apply")
     async def api_firewall_apply(request: FirewallApplyRequest):
-        try:
-            result = await agent.deploy_firewall_config(
-                interfaces=request.interfaces,
-                rules=request.rules,
-                nat_rules=request.nat_rules,
-                routing_rules=request.routing_rules,
-                qos_config=request.qos,
-            )
-        except FirewallApplyError as exc:
-            raise HTTPException(status_code=500, detail=str(exc))
-        return result
+        async with _apply_lock():
+            try:
+                result = await agent.deploy_firewall_config(
+                    interfaces=request.interfaces,
+                    rules=request.rules,
+                    nat_rules=request.nat_rules,
+                    routing_rules=request.routing_rules,
+                    qos_config=request.qos,
+                )
+            except FirewallApplyError as exc:
+                raise HTTPException(status_code=500, detail=str(exc))
+            return result
 
     @app.get("/firewall/status")
     async def api_firewall_status():
@@ -683,59 +702,62 @@ if FASTAPI_AVAILABLE:
                 ),
             )
         snapshot = _newest_snapshot_dir()
-        if snapshot is None:
-            raise HTTPException(status_code=500, detail="no snapshot available to roll back to")
-        try:
-            if shutil.which(RESTORE_SCRIPT):
-                await _rollback_via_script(snapshot)
+        async with _apply_lock():
+            if snapshot is None:
+                raise HTTPException(status_code=500, detail="no snapshot available to roll back to")
+            try:
+                if shutil.which(RESTORE_SCRIPT):
+                    await _rollback_via_script(snapshot)
+                    return {
+                        "restored": True,
+                        "mechanism": RESTORE_SCRIPT,
+                        "restored_from": str(snapshot),
+                        "restored_artifacts": [
+                            "rules.v4",
+                            "rules.v6",
+                            "netplan/",
+                            "wg-quick@client restart (docker restart skipped via --no-restart-docker)",
+                        ],
+                    }
+                restored = await _rollback_direct(snapshot)
                 return {
                     "restored": True,
-                    "mechanism": RESTORE_SCRIPT,
+                    "mechanism": "direct (snapshot files)",
                     "restored_from": str(snapshot),
-                    "restored_artifacts": [
-                        "rules.v4",
-                        "rules.v6",
-                        "netplan/",
-                        "wg-quick@client restart (docker restart skipped via --no-restart-docker)",
-                    ],
+                    "restored_artifacts": restored + ["nft: table inet viswall removed"],
                 }
-            restored = await _rollback_direct(snapshot)
-            return {
-                "restored": True,
-                "mechanism": "direct (snapshot files)",
-                "restored_from": str(snapshot),
-                "restored_artifacts": restored + ["nft: table inet viswall removed"],
-            }
-        except (FirewallApplyError, OSError) as exc:
-            raise HTTPException(status_code=500, detail=f"rollback failed: {exc}")
+            except (FirewallApplyError, OSError) as exc:
+                raise HTTPException(status_code=500, detail=f"rollback failed: {exc}")
 
     @app.post("/qos/apply")
     async def api_apply_qos(request: QoSApplyRequest):
-        try:
-            ok = await agent.tc.setup_qos(
-                interface=request.interface,
-                download_rate=request.download_kbps,
-                upload_rate=request.upload_kbps,
-                algorithm=request.algorithm,
-                classes=request.classes,
-            )
-        except QoSValidationError as e:
-            raise HTTPException(status_code=422, detail=str(e))
-        if not ok:
-            raise HTTPException(status_code=500, detail="Failed to apply QoS")
-        return {
-            "success": True,
-            "interface": request.interface,
-            "algorithm": request.algorithm,
-        }
+        async with _apply_lock():
+            try:
+                ok = await agent.tc.setup_qos(
+                    interface=request.interface,
+                    download_rate=request.download_kbps,
+                    upload_rate=request.upload_kbps,
+                    algorithm=request.algorithm,
+                    classes=request.classes,
+                )
+            except QoSValidationError as e:
+                raise HTTPException(status_code=422, detail=str(e))
+            if not ok:
+                raise HTTPException(status_code=500, detail="Failed to apply QoS")
+            return {
+                "success": True,
+                "interface": request.interface,
+                "algorithm": request.algorithm,
+            }
 
     @app.post("/qos/clear")
     async def api_clear_qos(request: QoSClearRequest):
-        try:
-            await agent.tc._run_tc(["qdisc", "del", "dev", request.interface, "root"])
-            return {"success": True, "interface": request.interface}
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Failed to clear QoS: {e}")
+        async with _apply_lock():
+            try:
+                await agent.tc._run_tc(["qdisc", "del", "dev", request.interface, "root"])
+                return {"success": True, "interface": request.interface}
+            except Exception as e:
+                raise HTTPException(status_code=500, detail=f"Failed to clear QoS: {e}")
 
     @app.get("/qos/stats/{interface}")
     async def api_qos_stats(interface: str):
@@ -757,14 +779,16 @@ if FASTAPI_AVAILABLE:
 
     @app.post("/block")
     async def api_block_ip(request: BlockRequest):
-        ok = await agent.block_ip(request.ip, request.reason, request.timeout)
-        if not ok:
-            raise HTTPException(status_code=500, detail="Failed to block IP")
-        return {"success": True, "ip": request.ip}
+        async with _apply_lock():
+            ok = await agent.block_ip(request.ip, request.reason, request.timeout)
+            if not ok:
+                raise HTTPException(status_code=500, detail="Failed to block IP")
+            return {"success": True, "ip": request.ip}
 
     @app.post("/unblock")
     async def api_unblock_ip(request: UnblockRequest):
-        ok = await agent.unblock_ip(request.ip)
-        if not ok:
-            raise HTTPException(status_code=500, detail="Failed to unblock IP")
-        return {"success": True, "ip": request.ip}
+        async with _apply_lock():
+            ok = await agent.unblock_ip(request.ip)
+            if not ok:
+                raise HTTPException(status_code=500, detail="Failed to unblock IP")
+            return {"success": True, "ip": request.ip}
