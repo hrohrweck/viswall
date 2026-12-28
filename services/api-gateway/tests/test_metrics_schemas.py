@@ -6,29 +6,35 @@ normalize them to naive UTC — asyncpg rejects aware datetimes against
 naive TIMESTAMP columns, which 500'd every historical metrics query.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from shared.schemas import MetricsQuery, to_naive_utc
 
+# Recent (inside the 30-day window): the normalization tests must not trip
+# MetricsQuery's window cap, which now also fires when end_time is omitted.
+BASE = (datetime.utcnow() - timedelta(days=1)).replace(microsecond=0)
+
 
 def test_metrics_query_strips_utc_z_suffix():
-    query = MetricsQuery(start_time="2026-10-10T00:00:00.000Z")
+    query = MetricsQuery(start_time=BASE.strftime("%Y-%m-%dT%H:%M:%S.000Z"))
 
-    assert query.start_time == datetime(2026, 10, 10, 0, 0)
+    assert query.start_time == BASE
     assert query.start_time.tzinfo is None
 
 
 def test_metrics_query_converts_offset_to_utc_and_strips_it():
-    query = MetricsQuery(start_time="2026-10-10T02:00:00+02:00")
+    query = MetricsQuery(
+        start_time=(BASE + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S+02:00")
+    )
 
-    assert query.start_time == datetime(2026, 10, 10, 0, 0)
+    assert query.start_time == BASE
     assert query.start_time.tzinfo is None
 
 
 def test_metrics_query_keeps_naive_values():
-    query = MetricsQuery(start_time="2026-10-10T00:00:00")
+    query = MetricsQuery(start_time=BASE.strftime("%Y-%m-%dT%H:%M:%S"))
 
-    assert query.start_time == datetime(2026, 10, 10, 0, 0)
+    assert query.start_time == BASE
     assert query.start_time.tzinfo is None
 
 

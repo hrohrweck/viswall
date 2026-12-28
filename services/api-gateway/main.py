@@ -91,7 +91,14 @@ async def prometheus_metrics_middleware(request: Request, call_next):
         return response
 
     method = request.method
-    endpoint = request.url.path
+    # Template label, read after call_next (routing sets it there); raw paths
+    # would give /api/v1/instances/17 and /18 separate series.
+    # shortcut: FastAPI 0.138 keeps the prefix-stripped original in
+    # scope["route"], full template only in its private effective_route_context
+    # keys — revisit when FastAPI changes these or flattens routes again.
+    fastapi_scope = request.scope.get("fastapi") or {}
+    route = fastapi_scope.get("effective_route_context") or request.scope.get("route")
+    endpoint = getattr(route, "path", "unmatched")
     status = str(response.status_code)
 
     http_requests_total.labels(method=method, endpoint=endpoint, status=status).inc()
