@@ -1,7 +1,7 @@
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
-import { Field, Input, Select, Checkbox, Button } from '../ui'
+import { Field, Input, Select, Button } from '../ui'
 import { domainName } from '../../lib/validation'
 import { DNSZoneType } from '../../types'
 import type { DNSZoneCreate } from '../../types'
@@ -56,10 +56,8 @@ export function DNSZoneForm({ zoneTypeOptions, loading, onSubmit }: DNSZoneFormP
           ))}
         </Select>
       </Field>
-      <label htmlFor="dns-zone-dnssec" className="inline-flex items-center gap-2 text-sm cursor-pointer">
-        <Checkbox id="dns-zone-dnssec" {...register('dnssec_enabled')} />
-        Enable DNSSEC
-      </label>
+      {/* DNSSEC checkbox removed: the API 400s any dnssec_enabled=true
+          create; the field below pins the payload to false. */}
       <div className="flex justify-end">
         <Button type="submit" disabled={loading}>
           {loading ? 'Creating…' : 'Create Zone'}

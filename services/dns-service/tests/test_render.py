@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+
 from viswall_dns_agent.payloads import (
     DNSRecordPayload,
     DNSZonePayload,
@@ -67,6 +69,13 @@ def test_record_line_when_srv() -> None:
 def test_record_line_when_plain() -> None:
     given = DNSRecordPayload(name="www", record_type="A", content="192.0.2.1", ttl=60)
     assert record_line(given) == "www 60 IN A 192.0.2.1"
+
+
+def test_record_line_when_caa_keeps_quotes_verbatim() -> None:
+    given = DNSRecordPayload(
+        name="@", record_type="CAA", content='0 issue "letsencrypt.org"'
+    )
+    assert record_line(given) == '@ 3600 IN CAA 0 issue "letsencrypt.org"'
 
 
 def _txt_record(content: str, ttl: int = 60) -> DNSRecordPayload:
@@ -265,13 +274,14 @@ def test_render_zone_block_when_slave_with_tsig() -> None:
 
 
 def test_render_local_text_contains_tsig_and_zones_only() -> None:
+    secret = base64.b64encode(b"dummy-tsig-key").decode()  # built at runtime - scanners flag base64 literals
     payload = _server(
-        tsig_keys=[TSIGKeyPayload(id=1, name="axfr-key", secret="placeholder-secret-01")]
+        tsig_keys=[TSIGKeyPayload(id=1, name="axfr-key", secret=secret)]
     )
     text = render_local_text(payload, [render_zone_block(_zone(), "/tmp/z.db", None)])
     assert 'key "axfr-key" {' in text
     assert "algorithm hmac-sha256;" in text
-    assert 'secret "placeholder-secret-01";' in text
+    assert f'secret "{secret}";' in text
     assert 'zone "example.com" {' in text
     # the local file must never carry an options block (double-include bug)
     assert "options {" not in text

@@ -1,5 +1,4 @@
 import base64
-import hashlib
 import ipaddress
 import secrets
 from datetime import datetime
@@ -50,6 +49,16 @@ from .access import ensure_instance_access
 
 router = APIRouter()
 
+DNSSEC_NOT_IMPLEMENTED = "DNSSEC signing is not implemented"
+
+
+def _reject_dnssec(value: bool | None) -> None:
+    """Gate every DNSSEC enable path: signing is not implemented."""
+    if value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=DNSSEC_NOT_IMPLEMENTED
+        )
+
 
 def _serial_from_now() -> int:
     return int(datetime.utcnow().strftime("%Y%m%d%H"))
@@ -65,22 +74,6 @@ def _generate_tsig_secret(algorithm: str) -> str:
     else:
         size = 32
     return base64.b64encode(secrets.token_bytes(size)).decode("ascii")
-
-
-def _dnskey_line(zone_name: str, key_tag: int, algorithm: str) -> str:
-    seed = f"{zone_name}:{key_tag}:{algorithm}:{secrets.token_hex(8)}"
-    blob = base64.b64encode(hashlib.sha256(seed.encode("utf-8")).digest()).decode("ascii")
-    return f"{zone_name}. 3600 IN DNSKEY 257 3 13 {blob}"
-
-
-def _ds_line(zone_name: str, key_tag: int, dnskey: str) -> str:
-    digest = hashlib.sha256(dnskey.encode("utf-8")).hexdigest().upper()
-    return f"{zone_name}. IN DS {key_tag} 13 2 {digest}"
-
-
-def _new_key_tag(zone_name: str, key_type: str, key_size: int) -> int:
-    source = f"{zone_name}:{key_type}:{key_size}:{secrets.token_hex(6)}"
-    return (abs(hash(source)) % 64511) + 1024
 
 
 def _reverse_zone_name(network: str) -> str:
@@ -178,6 +171,7 @@ async def create_server(
     user_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
+    _reject_dnssec(data.dnssec_enabled)
     await ensure_instance_access(db, instance_id, user_id)
 
     server = DNSServer(
@@ -244,8 +238,8 @@ async def update_server(
     if not server:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS server not found")
 
+    _reject_dnssec(data.dnssec_enabled)
     await ensure_instance_access(db, server.instance_id, user_id)
-
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(server, field, value)
 
@@ -383,6 +377,7 @@ async def create_zone(
     user_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
+    _reject_dnssec(data.dnssec_enabled)
     server_result = await db.execute(select(DNSServer).where(DNSServer.id == server_id))
     server = server_result.scalar_one_or_none()
     if not server:
@@ -524,6 +519,7 @@ async def update_zone(
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS zone not found")
 
+    _reject_dnssec(data.dnssec_enabled)
     await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(zone, field, value)
@@ -573,7 +569,6 @@ async def delete_zone(
 @router.post("/zones/{zone_id}/sign")
 async def sign_zone(
     zone_id: int,
-    background_tasks: BackgroundTasks,
     user_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
@@ -582,60 +577,9 @@ async def sign_zone(
     if not zone:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS zone not found")
     await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
-    zone.dnssec_enabled = True
-
-    existing_keys_result = await db.execute(
-        select(DNSSECKey).where(DNSSECKey.zone_id == zone.id, DNSSECKey.is_active == True)
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST, detail=DNSSEC_NOT_IMPLEMENTED
     )
-    for key in existing_keys_result.scalars().all():
-        key.is_active = False
-        key.rotated_at = datetime.utcnow()
-
-    ksk_tag = _new_key_tag(zone.name, "KSK", zone.dnssec_ksk_size)
-    zsk_tag = _new_key_tag(zone.name, "ZSK", zone.dnssec_zsk_size)
-
-    ksk_dnskey = _dnskey_line(zone.name, ksk_tag, zone.dnssec_algorithm)
-    zsk_dnskey = _dnskey_line(zone.name, zsk_tag, zone.dnssec_algorithm)
-    ds = _ds_line(zone.name, ksk_tag, ksk_dnskey)
-
-    ksk = DNSSECKey(
-        zone_id=zone.id,
-        key_type="KSK",
-        algorithm=zone.dnssec_algorithm,
-        key_size=zone.dnssec_ksk_size,
-        key_tag=ksk_tag,
-        public_dnskey=ksk_dnskey,
-        ds_record=ds,
-        is_active=True,
-        activated_at=datetime.utcnow(),
-    )
-    zsk = DNSSECKey(
-        zone_id=zone.id,
-        key_type="ZSK",
-        algorithm=zone.dnssec_algorithm,
-        key_size=zone.dnssec_zsk_size,
-        key_tag=zsk_tag,
-        public_dnskey=zsk_dnskey,
-        is_active=True,
-        activated_at=datetime.utcnow(),
-    )
-    db.add(ksk)
-    db.add(zsk)
-
-    zone.dnssec_ds_record = ds
-    zone.serial = _serial_from_now()
-    await db.commit()
-    _schedule_apply(background_tasks, await _zone_instance_id(db, zone_id))
-    await log_audit(
-        db=db,
-        user_id=user_id,
-        action="deploy",
-        resource_type="dns_zone_dnssec",
-        resource_id=zone.id,
-        instance_id=None,
-        new_value={"dnssec_enabled": True, "ksk_tag": ksk_tag, "zsk_tag": zsk_tag},
-    )
-    return {"status": "success", "zone_id": zone_id, "dnssec_enabled": True}
 
 
 @router.post("/zones/{zone_id}/unsign")
@@ -690,7 +634,6 @@ async def list_dnssec_keys(
 async def dnssec_rollover(
     zone_id: int,
     data: DNSSECRolloverRequest,
-    background_tasks: BackgroundTasks,
     user_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
@@ -701,57 +644,9 @@ async def dnssec_rollover(
 
     await ensure_instance_access(db, await _zone_instance_id(db, zone_id), user_id)
 
-    key_type = data.key_type.upper()
-    if key_type not in {"KSK", "ZSK"}:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid key type")
-
-    current_active = await db.execute(
-        select(DNSSECKey).where(
-            DNSSECKey.zone_id == zone_id,
-            DNSSECKey.key_type == key_type,
-            DNSSECKey.is_active == True,
-        )
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST, detail=DNSSEC_NOT_IMPLEMENTED
     )
-    for item in current_active.scalars().all():
-        item.is_active = False
-        item.rotated_at = datetime.utcnow()
-
-    key_tag = _new_key_tag(zone.name, key_type, data.key_size)
-    dnskey = _dnskey_line(zone.name, key_tag, data.algorithm)
-    ds = _ds_line(zone.name, key_tag, dnskey) if key_type == "KSK" else None
-
-    key = DNSSECKey(
-        zone_id=zone.id,
-        key_type=key_type,
-        algorithm=data.algorithm,
-        key_size=data.key_size,
-        key_tag=key_tag,
-        public_dnskey=dnskey,
-        ds_record=ds,
-        is_active=True,
-        activated_at=datetime.utcnow(),
-    )
-    db.add(key)
-
-    if key_type == "KSK":
-        zone.dnssec_ds_record = ds
-
-    zone.dnssec_enabled = True
-    zone.serial = _serial_from_now()
-    await db.commit()
-    await db.refresh(key)
-    _schedule_apply(background_tasks, await _zone_instance_id(db, zone_id))
-
-    await log_audit(
-        db=db,
-        user_id=user_id,
-        action="update",
-        resource_type="dns_zone_dnssec_rollover",
-        resource_id=zone.id,
-        instance_id=None,
-        new_value={"key_type": key_type, "key_tag": key_tag},
-    )
-    return DNSSECKeyResponse.model_validate(key)
 
 
 @router.get("/zones/{zone_id}/records", response_model=List[DNSRecordResponse])

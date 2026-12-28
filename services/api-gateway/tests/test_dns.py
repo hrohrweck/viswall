@@ -137,7 +137,6 @@ class TestDNSModule:
             json={
                 "name": "example.internal",
                 "zone_type": "master",
-                "dnssec_enabled": True,
             },
             headers=headers,
         )
