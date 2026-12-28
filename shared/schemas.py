@@ -1,3 +1,4 @@
+import base64
 import re
 import ipaddress
 import logging
@@ -2126,14 +2127,49 @@ class TSIGAlgorithm(str, Enum):
     HMAC_SHA512 = "hmac-sha512"
 
 
+# Hostname labels for TSIG key names — mirrors the dns-agent's
+# payloads._HOSTNAME_LABEL (the two packages cannot share code).
+_TSIG_HOSTNAME_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+
+
 class DNSTSIGKeyBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     algorithm: TSIGAlgorithm = TSIGAlgorithm.HMAC_SHA256
     is_active: bool = True
 
+    @field_validator("name")
+    @classmethod
+    def _name_must_be_domain_name(cls, value: str) -> str:
+        # Mirrors the agent's _require_domain_name: the agent permanently 422s
+        # trailing-dot names, underscores and spaced labels, so storing them
+        # here would poison every later deploy for that server (no rename
+        # endpoint — remediation is delete-and-recreate).
+        if not value or len(value) > 253 or value.startswith(".") or value.endswith("."):
+            raise ValueError(f"invalid domain name: {value!r}")
+        for label in value.split("."):
+            if not _TSIG_HOSTNAME_LABEL.match(label):
+                raise ValueError(f"invalid domain name label {label!r} in {value!r}")
+        return value
+
 
 class DNSTSIGKeyCreate(DNSTSIGKeyBase):
     secret: Optional[str] = None
+
+    @field_validator("secret")
+    @classmethod
+    def _secret_must_be_base64(cls, value: Optional[str]) -> Optional[str]:
+        # Mirrors the agent's TSIGKeyPayload.secret validator: the agent 422s
+        # on non-base64, so storing e.g. "hunter2" here would poison every
+        # later deploy for that server.
+        if value is None:
+            return value
+        if not value:
+            raise ValueError("TSIG secret must not be empty")
+        try:
+            base64.b64decode(value, validate=True)
+        except ValueError as exc:
+            raise ValueError(f"TSIG secret is not valid base64: {value!r}") from exc
+        return value
 
 
 class DNSTSIGKeyRotate(BaseModel):

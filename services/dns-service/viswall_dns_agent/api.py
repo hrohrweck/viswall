@@ -80,10 +80,14 @@ async def apply_dns_config(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except OSError as exc:
+        # A failed mid-way write must not leave one conf file new and the
+        # other old; restore both to their pre-apply state.
+        agent.restore_configs()
         raise HTTPException(status_code=500, detail=f"failed to write config: {exc}") from exc
 
     reload_result = agent.reload_bind()
     if not reload_result.get("skipped") and reload_result.get("returncode", 1) != 0:
+        agent.restore_configs()
         raise HTTPException(
             status_code=500,
             detail={"message": "Failed to reload BIND", "result": reload_result},

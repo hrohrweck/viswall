@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import secrets
 import subprocess
+import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from viswall_dns_agent.config import AgentConfig
 from viswall_dns_agent.payloads import (
@@ -18,6 +20,16 @@ from viswall_dns_agent.payloads import (
     SignResult,
 )
 from viswall_dns_agent.render import render_local_text, render_options_text, render_zone_block, render_zone_text
+
+# named.conf* must stay readable by the bind user (mkstemp defaults to 0600).
+CONF_FILE_MODE = 0o644
+
+
+def _read_bytes_or_none(path: Path) -> Optional[bytes]:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
 
 
 class DNSAgent:
@@ -31,6 +43,9 @@ class DNSAgent:
         self.named_options_path = Path(config.named_options_path)
         self.zones_path.mkdir(parents=True, exist_ok=True)
         self.keys_path.mkdir(parents=True, exist_ok=True)
+        # Pre-apply bytes of both conf files, kept for rollback when a
+        # subsequent reload fails; None until an apply has succeeded.
+        self._conf_backups: Optional[Dict[Path, Optional[bytes]]] = None
 
     def _zone_file_path(self, zone: DNSZonePayload) -> Path:
         safe_name = zone.name.replace("/", "_").replace("..", "_")
@@ -60,11 +75,98 @@ class DNSAgent:
         )
         return signed_path
 
+    def _atomic_replace(self, path: Path, data: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            os.chmod(tmp_name, CONF_FILE_MODE)
+            os.replace(tmp_name, path)
+        except BaseException:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
+
+    def _validate_staged_local(self, local_text: str) -> None:
+        """named-checkconf the rendered named.conf.local before it hits disk."""
+        with tempfile.TemporaryDirectory(prefix="viswall-dns-stage-") as stage:
+            staged = Path(stage) / "named.conf.local"
+            staged.write_text(local_text, encoding="utf-8")
+            try:
+                result = subprocess.run(
+                    ["named-checkconf", str(staged)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            except FileNotFoundError as exc:
+                raise ValueError(
+                    "named-checkconf not available; refusing to write BIND configs"
+                ) from exc
+        if result.returncode != 0:
+            detail = result.stderr.strip() or result.stdout.strip()
+            raise ValueError(
+                f"named-checkconf rejected the staged named.conf.local: {detail}"
+            )
+
+    def _validate_staged_zones(self, zone_texts: List[tuple[str, str]]) -> None:
+        """named-checkzone each rendered zone file before it hits disk."""
+        for zone_name, zone_text in zone_texts:
+            with tempfile.TemporaryDirectory(prefix="viswall-dns-stage-") as stage:
+                staged = Path(stage) / "zone.db"
+                staged.write_text(zone_text, encoding="utf-8")
+                try:
+                    result = subprocess.run(
+                        ["named-checkzone", zone_name, str(staged)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                except FileNotFoundError as exc:
+                    raise ValueError(
+                        "named-checkzone not available; refusing to write BIND configs"
+                    ) from exc
+            if result.returncode != 0:
+                detail = result.stderr.strip() or result.stdout.strip()
+                raise ValueError(
+                    f"named-checkzone rejected zone {zone_name}: {detail}"
+                )
+
+    def restore_configs(self) -> None:
+        """Roll back both conf files to their pre-apply contents."""
+        if self._conf_backups is None:
+            return
+        for path, backup in self._conf_backups.items():
+            if backup is None:
+                path.unlink(missing_ok=True)
+            else:
+                self._atomic_replace(path, backup)
+        self._conf_backups = None
+
     def write_configs(self, payload: DNSServerConfigPayload) -> None:
-        """Render and write both named.conf.options and named.conf.local."""
+        """Render, validate with named-checkconf/named-checkzone, then
+        atomically write the zone files and both conf files.
+
+        Slave zones get a conf block only: BIND populates their .db by AXFR
+        from the master, and a pre-written file carrying our serial would
+        defer that transfer. A config the checkers reject (or that cannot be
+        checked) never reaches disk — conf files or zone .db files, which
+        the old config serves; previous conf bytes are kept for rollback on
+        reload failure.
+        """
+        for zone in payload.zones:
+            if zone.dnssec_enabled:
+                raise ValueError(
+                    f"DNSSEC signing is not implemented (zone {zone.name})"
+                )
+
         key_map = {key.id: key.name for key in payload.tsig_keys if key.is_active}
 
         zone_blocks: List[str] = []
+        zone_files: List[tuple[Path, str]] = []
+        zone_checks: List[tuple[str, str]] = []
         for zone in payload.zones:
             if not zone.enabled:
                 continue
@@ -75,34 +177,37 @@ class DNSAgent:
                 else None
             )
 
-            if zone.zone_type == "master":
-                zone_file = self.write_zone_file(zone)
-                if zone.dnssec_enabled:
-                    zone_file = self.write_signed_zone_file(zone)
-            elif zone.zone_type == "slave":
-                zone_file = (
-                    self._signed_zone_file_path(zone)
-                    if zone.dnssec_enabled
-                    else self._zone_file_path(zone)
-                )
-            else:
-                zone_file = self.write_zone_file(zone)
-                if zone.dnssec_enabled:
-                    zone_file = self.write_signed_zone_file(zone)
+            zone_file = self._zone_file_path(zone)
+            if zone.zone_type != "slave":
+                zone_text = render_zone_text(zone, include_dnssec=False)
+                zone_files.append((zone_file, zone_text))
+                # checkzone refuses header-only files (no NS records), and a
+                # record-less render carries no user-controlled rdata.
+                if zone.records:
+                    zone_checks.append((zone.name, zone_text))
 
             zone_blocks.append(
                 render_zone_block(zone, str(zone_file), tsig_key_name)
             )
 
-        self.named_options_path.parent.mkdir(parents=True, exist_ok=True)
-        self.named_options_path.write_text(
-            render_options_text(payload), encoding="utf-8"
-        )
+        options_text = render_options_text(payload)
+        local_text = render_local_text(payload, zone_blocks)
 
-        self.named_conf_path.parent.mkdir(parents=True, exist_ok=True)
-        self.named_conf_path.write_text(
-            render_local_text(payload, zone_blocks), encoding="utf-8"
+        self._conf_backups = None
+        self._validate_staged_local(local_text)
+        self._validate_staged_zones(zone_checks)
+
+        for zone_file, zone_text in zone_files:
+            self._atomic_replace(zone_file, zone_text.encode("utf-8"))
+
+        self._conf_backups = {
+            self.named_options_path: _read_bytes_or_none(self.named_options_path),
+            self.named_conf_path: _read_bytes_or_none(self.named_conf_path),
+        }
+        self._atomic_replace(
+            self.named_options_path, options_text.encode("utf-8")
         )
+        self._atomic_replace(self.named_conf_path, local_text.encode("utf-8"))
 
     # ------------------------------------------------------------------
     # TSIG / DNSSEC material (DNSSEC material remains synthetic upstream;

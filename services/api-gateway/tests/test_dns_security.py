@@ -1,3 +1,5 @@
+import base64
+
 import pytest
 import pytest_asyncio
 import uuid
@@ -142,6 +144,71 @@ class TestDNSSecurity:
         assert tsig_list_after.status_code == 200
         assert tsig_list_after.json()[0]["is_active"] is False
 
+    async def test_tsig_key_user_secret_must_be_base64(
+        self, client: AsyncClient, admin_user, instance
+    ):
+        # The agent 422s on non-base64 secrets; storing one here would poison
+        # every later deploy for that server.
+        token = await _login(client, "dnssuper", "dnssuperpass")
+        headers = {"Authorization": f"Bearer {token}"}
+
+        server_resp = await client.post(
+            f"/api/v1/dns/servers/{instance.id}",
+            json={"name": "dns-tsig-b64"},
+            headers=headers,
+        )
+        assert server_resp.status_code == 201
+        server_id = server_resp.json()["id"]
+
+        bad = await client.post(
+            f"/api/v1/dns/servers/{server_id}/tsig-keys",
+            json={"name": "axfr-key-b", "secret": "hunter2"},
+            headers=headers,
+        )
+        assert bad.status_code == 422
+
+        provided_secret = base64.b64encode(b"provided-secret").decode("ascii")
+        good = await client.post(
+            f"/api/v1/dns/servers/{server_id}/tsig-keys",
+            json={"name": "axfr-key-b", "secret": provided_secret},
+            headers=headers,
+        )
+        assert good.status_code == 201
+        assert good.json()["secret"] == provided_secret
+
+    @pytest.mark.parametrize(
+        "name,expected_status",
+        [
+            ("axfr-key.example.com", 201),
+            ("key.example.com.", 422),
+            ("_tsig.example.com", 422),
+            ("axfr key.example.com", 422),
+        ],
+    )
+    async def test_tsig_key_name_must_be_agent_valid_domain(
+        self, client: AsyncClient, admin_user, instance, name, expected_status
+    ):
+        # The agent's _require_domain_name 422s these names, so storing one
+        # here would poison every later deploy for that server (no rename
+        # endpoint — remediation is delete-and-recreate).
+        token = await _login(client, "dnssuper", "dnssuperpass")
+        headers = {"Authorization": f"Bearer {token}"}
+
+        server_resp = await client.post(
+            f"/api/v1/dns/servers/{instance.id}",
+            json={"name": "dns-tsig-names"},
+            headers=headers,
+        )
+        assert server_resp.status_code == 201
+        server_id = server_resp.json()["id"]
+
+        resp = await client.post(
+            f"/api/v1/dns/servers/{server_id}/tsig-keys",
+            json={"name": name, "algorithm": "hmac-sha256"},
+            headers=headers,
+        )
+        assert resp.status_code == expected_status
+
     async def test_dnssec_sign_and_rollover(self, client: AsyncClient, admin_user, instance):
         token = await _login(client, "dnssuper", "dnssuperpass")
         headers = {"Authorization": f"Bearer {token}"}
@@ -162,28 +229,50 @@ class TestDNSSecurity:
         assert zone_resp.status_code == 201
         zone_id = zone_resp.json()["id"]
 
-        sign_resp = await client.post(f"/api/v1/dns/zones/{zone_id}/sign", headers=headers)
-        assert sign_resp.status_code == 200
-        assert sign_resp.json()["dnssec_enabled"] is True
+        # DNSSEC signing is not implemented: every enable path 400s.
+        message = "DNSSEC signing is not implemented"
 
-        keys_resp = await client.get(f"/api/v1/dns/zones/{zone_id}/dnssec-keys", headers=headers)
-        assert keys_resp.status_code == 200
-        keys = keys_resp.json()
-        assert len(keys) >= 2
-        active_keys = [item for item in keys if item["is_active"]]
-        assert any(item["key_type"] == "KSK" for item in active_keys)
-        assert any(item["key_type"] == "ZSK" for item in active_keys)
+        sign_resp = await client.post(f"/api/v1/dns/zones/{zone_id}/sign", headers=headers)
+        assert sign_resp.status_code == 400
+        assert sign_resp.json()["detail"] == message
 
         rollover_resp = await client.post(
             f"/api/v1/dns/zones/{zone_id}/dnssec-rollover",
             json={"key_type": "ZSK", "algorithm": "ECDSAP256SHA256", "key_size": 256},
             headers=headers,
         )
-        assert rollover_resp.status_code == 200
-        rolled = rollover_resp.json()
-        assert rolled["key_type"] == "ZSK"
-        assert rolled["is_active"] is True
+        assert rollover_resp.status_code == 400
+        assert rollover_resp.json()["detail"] == message
 
+        create_zone_resp = await client.post(
+            f"/api/v1/dns/servers/{server_id}/zones",
+            json={"name": "secure2.example", "zone_type": "master", "dnssec_enabled": True},
+            headers=headers,
+        )
+        assert create_zone_resp.status_code == 400
+        assert create_zone_resp.json()["detail"] == message
+
+        update_zone_resp = await client.patch(
+            f"/api/v1/dns/zones/{zone_id}",
+            json={"dnssec_enabled": True},
+            headers=headers,
+        )
+        assert update_zone_resp.status_code == 400
+        assert update_zone_resp.json()["detail"] == message
+
+        create_server_resp = await client.post(
+            f"/api/v1/dns/servers/{instance.id}",
+            json={"name": "dns-dnssec-gated", "dnssec_enabled": True},
+            headers=headers,
+        )
+        assert create_server_resp.status_code == 400
+        assert create_server_resp.json()["detail"] == message
+
+        # the disable direction stays open, and the zone flag stayed false
         unsign_resp = await client.post(f"/api/v1/dns/zones/{zone_id}/unsign", headers=headers)
         assert unsign_resp.status_code == 200
         assert unsign_resp.json()["dnssec_enabled"] is False
+
+        zone_after = await client.get(f"/api/v1/dns/zones/detail/{zone_id}", headers=headers)
+        assert zone_after.status_code == 200
+        assert zone_after.json()["dnssec_enabled"] is False
