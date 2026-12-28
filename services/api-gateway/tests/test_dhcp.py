@@ -78,7 +78,7 @@ async def readonly_user():
 
 
 @pytest_asyncio.fixture
-async def instance():
+async def instance(admin_user):
     async with TestSessionLocal() as session:
         item = Instance(
             name="dhcp-instance-1",
@@ -89,6 +89,10 @@ async def instance():
             capabilities=["dhcp"],
         )
         session.add(item)
+        await session.flush()
+        # Instance-scoped reads require the caller to hold the instance.
+        admin = await session.scalar(select(User).where(User.id == admin_user.id))
+        admin.instances = [item.id]
         await session.commit()
         await session.refresh(item)
         yield item

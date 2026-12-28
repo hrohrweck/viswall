@@ -738,6 +738,24 @@ class LLMUseCaseConfig(Base):
     model = relationship("LLMModel", back_populates="use_case_configs")
 
 
+class LdapConfig(Base):
+    """Persisted LDAP/AD connection settings (singleton row, key='default')"""
+
+    __tablename__ = "ldap_config"
+
+    id = Column(Integer, primary_key=True)
+    key = Column(String(20), nullable=False, unique=True)  # singleton marker, always "default"
+    server_url = Column(String(500), nullable=False)
+    bind_dn = Column(String(255), nullable=False)
+    bind_password = Column(String(500), nullable=False)  # plaintext, precedent: LLMProvider.api_key
+    base_dn = Column(String(255), nullable=False)
+    user_filter = Column(String(255), nullable=False, default="(objectClass=person)")
+    group_filter = Column(String(255), nullable=True)
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 # ============================================================================
 # DHCP MODELS - Kea DHCPv4/DHCPv6 Management
 # ============================================================================

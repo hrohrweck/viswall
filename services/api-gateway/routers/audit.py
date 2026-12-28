@@ -5,9 +5,10 @@ from typing import List, Optional
 from datetime import datetime
 
 from shared.database import get_db
-from shared.models import AuditLog
+from shared.models import AuditLog, User
 from shared.schemas import AuditLogResponse, to_naive_utc
 from shared.security import require_auth, require_admin
+from .access import ensure_instance_access
 
 router = APIRouter()
 
@@ -27,6 +28,8 @@ async def list_audit_logs(
     db: AsyncSession = Depends(get_db),
 ):
     """List audit logs with filtering (admin only)"""
+    if instance_id:
+        await ensure_instance_access(db, instance_id, user_id)
     start_time = to_naive_utc(start_time)
     end_time = to_naive_utc(end_time)
     stmt = select(AuditLog).order_by(desc(AuditLog.timestamp))
@@ -73,6 +76,7 @@ async def get_instance_logs(
     db: AsyncSession = Depends(get_db),
 ):
     """Get audit logs for a specific instance"""
+    await ensure_instance_access(db, instance_id, user_id)
     start_time = to_naive_utc(start_time)
     end_time = to_naive_utc(end_time)
     stmt = select(AuditLog).where(
@@ -124,6 +128,19 @@ async def get_resource_logs(
 
     result = await db.execute(stmt)
     logs = result.scalars().all()
+
+    # Instance-bound rows gate on the distinct set of instances; NULL-instance
+    # rows are global resources, readable by admins only.
+    user = await db.scalar(select(User).where(User.id == user_id))
+    ids = {log.instance_id for log in logs if log.instance_id is not None}
+    if user is None or (
+        user.role != "superadmin" and ids - set(user.instances or [])
+    ):
+        raise HTTPException(status_code=403, detail="Access denied to this instance")
+    if user.role not in ("admin", "superadmin") and any(
+        log.instance_id is None for log in logs
+    ):
+        raise HTTPException(status_code=403, detail="Access denied")
 
     return [AuditLogResponse.model_validate(log) for log in logs]
 

@@ -5,31 +5,39 @@ from datetime import datetime
 from typing import Optional
 
 from shared.database import get_db
-from shared.models import User
+from shared.models import User, LdapConfig as LdapConfigRow
 from shared.schemas import LoginRequest, LoginResponse, UserResponse, LDAPConfig
-from shared.security import verify_password, create_access_token, get_password_hash, require_auth, require_admin
+from shared.security import verify_password, create_access_token, require_auth, require_admin
 
 router = APIRouter()
 
-
-# In-memory store for LDAP config (would be database table in production)
-_ldap_config_store: Optional[dict] = None
+LDAP_CONFIG_KEY = "default"
 
 
-def _get_ldap_config() -> Optional[LDAPConfig]:
-    """Get configured LDAP settings if available."""
-    global _ldap_config_store
-    if _ldap_config_store is None:
+async def _get_ldap_config(db: AsyncSession) -> Optional[LDAPConfig]:
+    """Load persisted LDAP settings from the database if configured."""
+    result = await db.execute(
+        select(LdapConfigRow).where(LdapConfigRow.key == LDAP_CONFIG_KEY)
+    )
+    row = result.scalar_one_or_none()
+    if row is None:
         return None
-    return LDAPConfig(**_ldap_config_store)
+    return LDAPConfig(
+        server_url=row.server_url,
+        bind_dn=row.bind_dn,
+        bind_password=row.bind_password,
+        base_dn=row.base_dn,
+        user_filter=row.user_filter,
+        group_filter=row.group_filter,
+    )
 
 
-async def _authenticate_ldap(username: str, password: str) -> dict:
+async def _authenticate_ldap(username: str, password: str, db: AsyncSession) -> dict:
     """Authenticate user against LDAP/AD and return user attributes.
 
     Raises HTTPException on failure.
     """
-    config = _get_ldap_config()
+    config = await _get_ldap_config(db)
     if config is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -38,6 +46,7 @@ async def _authenticate_ldap(username: str, password: str) -> dict:
 
     try:
         import ldap3
+        from ldap3.utils.conv import escape_filter_chars
     except ImportError:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -55,8 +64,9 @@ async def _authenticate_ldap(username: str, password: str) -> dict:
             auto_bind=True,
         )
 
-        # Search for the user
-        search_filter = f"(&{config.user_filter}(cn={username}))"
+        # Search for the user; escape the login input so filter metacharacters
+        # cannot alter the search expression (LDAP filter injection)
+        search_filter = f"(&{config.user_filter}(cn={escape_filter_chars(username)}))"
         conn.search(
             search_base=config.base_dn,
             search_filter=search_filter,
@@ -114,9 +124,9 @@ async def login(credentials: LoginRequest, db: AsyncSession = Depends(get_db)):
     if not user:
         # For LDAP/AD, try to authenticate even if user doesn't exist locally yet
         # (auto-provisioning). First check if we have any LDAP config.
-        if _get_ldap_config() is not None:
+        if await _get_ldap_config(db) is not None:
             try:
-                ldap_attrs = await _authenticate_ldap(credentials.username, credentials.password)
+                ldap_attrs = await _authenticate_ldap(credentials.username, credentials.password, db)
                 # Auto-create user
                 user = User(
                     username=ldap_attrs["username"],
@@ -156,7 +166,7 @@ async def login(credentials: LoginRequest, db: AsyncSession = Depends(get_db)):
             )
     elif user.auth_backend in ["ldap", "ad"]:
         # Authenticate against LDAP/AD
-        await _authenticate_ldap(credentials.username, credentials.password)
+        await _authenticate_ldap(credentials.username, credentials.password, db)
         # Update email if it changed
         # (In a real implementation, we'd sync more attributes here)
 
@@ -196,9 +206,10 @@ async def get_current_user_info(
 @router.get("/ldap-config", response_model=Optional[LDAPConfig])
 async def get_ldap_config(
     user_id: int = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
 ):
     """Get current LDAP configuration (admin only)"""
-    config = _get_ldap_config()
+    config = await _get_ldap_config(db)
     if config is None:
         return None
     # Don't return the bind password
@@ -216,25 +227,49 @@ async def get_ldap_config(
 async def set_ldap_config(
     config: LDAPConfig,
     user_id: int = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
 ):
     """Save LDAP configuration (admin only)"""
-    global _ldap_config_store
-    _ldap_config_store = config.model_dump()
+    result = await db.execute(
+        select(LdapConfigRow).where(LdapConfigRow.key == LDAP_CONFIG_KEY)
+    )
+    row = result.scalar_one_or_none()
+    if row is None:
+        row = LdapConfigRow(key=LDAP_CONFIG_KEY, **config.model_dump())
+        db.add(row)
+    else:
+        values = config.model_dump()
+        # GET masks bind_password as ""; posting the masked config back must
+        # not wipe the stored secret — only overwrite when a password was typed.
+        if not values.get("bind_password"):
+            values.pop("bind_password")
+        for field, value in values.items():
+            setattr(row, field, value)
+    await db.commit()
     return config
 
 
 @router.delete("/ldap-config")
 async def delete_ldap_config(
     user_id: int = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
 ):
     """Clear LDAP configuration (admin only)"""
-    global _ldap_config_store
-    _ldap_config_store = None
+    result = await db.execute(
+        select(LdapConfigRow).where(LdapConfigRow.key == LDAP_CONFIG_KEY)
+    )
+    row = result.scalar_one_or_none()
+    if row is not None:
+        await db.delete(row)
+        await db.commit()
     return {"status": "success", "message": "LDAP configuration cleared"}
 
 
 @router.post("/test-ldap")
-async def test_ldap_connection(config: LDAPConfig):
+async def test_ldap_connection(
+    config: LDAPConfig,
+    user_id: int = Depends(require_admin),
+):
     """Test LDAP connection without saving"""
     try:
         import ldap3

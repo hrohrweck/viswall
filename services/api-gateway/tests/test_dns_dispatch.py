@@ -4,6 +4,7 @@ import pytest
 import pytest_asyncio
 import uuid
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 import routers.dns as dns_router
@@ -62,7 +63,7 @@ async def admin_user():
 
 
 @pytest_asyncio.fixture
-async def instance():
+async def instance(admin_user):
     async with TestSessionLocal() as session:
         item = Instance(
             name="dispatch-instance",
@@ -74,6 +75,10 @@ async def instance():
             config={"agent_endpoints": {"dns": "http://dns-agent:8082"}},
         )
         session.add(item)
+        await session.flush()
+        # Instance-scoped writes require the caller to hold the instance.
+        admin = await session.scalar(select(User).where(User.id == admin_user.id))
+        admin.instances = [item.id]
         await session.commit()
         await session.refresh(item)
         yield item

@@ -92,6 +92,10 @@ async def instance(admin_user):
             capabilities=["dns"],
         )
         session.add(item)
+        await session.flush()
+        # Instance-scoped reads require the caller to hold the instance.
+        admin = await session.scalar(select(User).where(User.id == admin_user.id))
+        admin.instances = [item.id]
         await session.commit()
         await session.refresh(item)
         yield item

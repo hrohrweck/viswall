@@ -15,6 +15,7 @@ from shared.security import require_auth, require_admin
 from shared.audit_logger import log_audit
 from utils.agent_client import AgentClientError
 from utils.firewall_dispatch import apply_firewall_config
+from .access import ensure_instance_access
 
 router = APIRouter()
 
@@ -26,6 +27,7 @@ async def get_routing_rules(
     db: AsyncSession = Depends(get_db),
 ):
     """Get routing rules for an instance"""
+    await ensure_instance_access(db, instance_id, user_id)
     result = await db.execute(
         select(RoutingRule)
         .where(RoutingRule.instance_id == instance_id)
@@ -43,6 +45,8 @@ async def create_routing_rule(
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new routing rule"""
+    await ensure_instance_access(db, instance_id, user_id)
+
     # Get next order index
     result = await db.execute(
         select(func.count(RoutingRule.id)).where(
@@ -93,6 +97,8 @@ async def get_routing_rule(
             detail="Routing rule not found"
         )
 
+    await ensure_instance_access(db, rule.instance_id, user_id)
+
     return RoutingRuleResponse.model_validate(rule)
 
 
@@ -114,6 +120,8 @@ async def update_routing_rule(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Routing rule not found"
         )
+
+    await ensure_instance_access(db, rule.instance_id, user_id)
 
     update_data = data.model_dump(exclude_unset=True)
     for field, value in update_data.items():
@@ -146,6 +154,8 @@ async def delete_routing_rule(
             detail="Routing rule not found"
         )
 
+    await ensure_instance_access(db, rule.instance_id, user_id)
+
     instance_id = rule.instance_id
     await db.delete(rule)
     await db.commit()
@@ -158,8 +168,10 @@ async def delete_routing_rule(
 async def apply_routing(
     instance_id: int,
     admin_id: int = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
 ):
     """Apply routing rules to an instance"""
+    await ensure_instance_access(db, instance_id, admin_id)
     # Policy routing rides in the firewall dispatch payload (RoutingRule rows).
     try:
         async with AsyncSessionLocal() as db:

@@ -13,6 +13,7 @@ from shared.models import (
     MailDomain,
     VPNServer,
     Instance,
+    User,
 )
 from shared.schemas import (
     MetricSnapshotResponse,
@@ -22,6 +23,7 @@ from shared.schemas import (
 from shared.security import require_auth
 
 from metrics_collector import REDIS_URL
+from .access import ensure_instance_access
 
 router = APIRouter()
 
@@ -33,6 +35,7 @@ async def get_latest_metrics(
     db: AsyncSession = Depends(get_db),
 ):
     """Get latest metrics snapshot for an instance"""
+    await ensure_instance_access(db, instance_id, user_id)
     result = await db.execute(
         select(MetricSnapshot)
         .where(MetricSnapshot.instance_id == instance_id)
@@ -59,6 +62,16 @@ async def query_metrics(
     db: AsyncSession = Depends(get_db),
 ):
     """Query historical metrics snapshots"""
+    instance_ids = query.instance_ids
+    if not instance_ids:
+        instance_ids = [r[0] for r in (await db.execute(select(Instance.id))).all()]
+    user = await db.scalar(select(User).where(User.id == user_id))
+    if user is None or (
+        user.role != "superadmin"
+        and set(instance_ids) - set(user.instances or [])
+    ):
+        raise HTTPException(status_code=403, detail="Access denied to this instance")
+
     stmt = select(MetricSnapshot)
 
     if query.instance_ids:
@@ -91,6 +104,13 @@ async def get_metrics_summary(
         # Get all instances if none specified
         result = await db.execute(select(Instance.id))
         instance_ids = [r[0] for r in result.all()]
+
+    user = await db.scalar(select(User).where(User.id == user_id))
+    if user is None or (
+        user.role != "superadmin"
+        and set(instance_ids) - set(user.instances or [])
+    ):
+        raise HTTPException(status_code=403, detail="Access denied to this instance")
 
     summaries = []
     for inst_id in instance_ids:
@@ -197,6 +217,7 @@ async def get_dashboard_data(
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Get all metrics needed for the dashboard"""
+    await ensure_instance_access(db, instance_id, user_id)
     # Get latest metric snapshot
     result = await db.execute(
         select(MetricSnapshot)
@@ -289,20 +310,38 @@ async def get_global_overview(
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Get global overview counts for the main dashboard"""
-    fw_result = await db.execute(select(func.count(FirewallRule.id)))
+    user = await db.scalar(select(User).where(User.id == user_id))
+    # Non-superadmins see fleet counts scoped to their assigned instances,
+    # mirroring list_instances; superadmins see the global fleet.
+    scope = (user.instances or []) if user.role != "superadmin" else None
+
+    def _scope(column):
+        return column.in_(scope) if scope is not None else True
+
+    fw_result = await db.execute(
+        select(func.count(FirewallRule.id)).where(_scope(FirewallRule.instance_id))
+    )
     firewall_rule_count = fw_result.scalar() or 0
 
-    mail_result = await db.execute(select(func.count(MailDomain.id)))
+    mail_result = await db.execute(
+        select(func.count(MailDomain.id)).where(_scope(MailDomain.instance_id))
+    )
     mail_domain_count = mail_result.scalar() or 0
 
-    vpn_result = await db.execute(select(func.count(VPNServer.id)))
+    vpn_result = await db.execute(
+        select(func.count(VPNServer.id)).where(_scope(VPNServer.instance_id))
+    )
     vpn_server_count = vpn_result.scalar() or 0
 
-    instance_result = await db.execute(select(func.count(Instance.id)))
+    instance_result = await db.execute(
+        select(func.count(Instance.id)).where(_scope(Instance.id))
+    )
     instance_count = instance_result.scalar() or 0
 
     active_instance_result = await db.execute(
-        select(func.count(Instance.id)).where(Instance.status == "active")
+        select(func.count(Instance.id)).where(
+            and_(_scope(Instance.id), Instance.status == "active")
+        )
     )
     active_instance_count = active_instance_result.scalar() or 0
 

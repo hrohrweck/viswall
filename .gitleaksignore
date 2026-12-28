@@ -74,3 +74,4 @@ aa594cd5e64f10d6bfa8f10c679e89bdf01d81e6:tests/e2e/lib/compose_config_check.sh:p
 aa594cd5e64f10d6bfa8f10c679e89bdf01d81e6:tests/e2e/lib/compose_config_check.sh:password-assignment:39
 aa594cd5e64f10d6bfa8f10c679e89bdf01d81e6:tests/e2e/lib/compose_config_check.sh:password-assignment:50
 aa594cd5e64f10d6bfa8f10c679e89bdf01d81e6:tests/e2e/lib/compose_config_check.sh:password-assignment:55
+c7a68b2717351fd32df7e749eea24db3a095aa03:services/api-gateway/routers/auth.py:password-assignment:28

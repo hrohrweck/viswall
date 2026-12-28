@@ -10,7 +10,6 @@ from shared.models import (
     FirewallRule,
     NATRule,
     RoutingRule,
-    Instance,
     NetworkInterface,
     QoSPolicy,
     QoSClass,
@@ -39,6 +38,7 @@ from shared.security import require_auth, require_admin
 from shared.audit_logger import log_audit
 from utils.agent_client import agent_request, AgentClientError, log_agent_dispatch
 from utils.firewall_dispatch import FIREWALL_AGENT_SERVICE, apply_firewall_config
+from .access import ensure_instance_access
 
 router = APIRouter()
 
@@ -54,6 +54,7 @@ async def list_firewall_rules(
     db: AsyncSession = Depends(get_db),
 ):
     """List firewall rules for an instance"""
+    await ensure_instance_access(db, instance_id, user_id)
     query = select(FirewallRule).where(FirewallRule.instance_id == instance_id)
 
     result = await db.execute(query.order_by(FirewallRule.order_index))
@@ -73,10 +74,7 @@ async def create_firewall_rule(
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new firewall rule"""
-    # Verify instance exists
-    result = await db.execute(select(Instance).where(Instance.id == instance_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Instance not found")
+    await ensure_instance_access(db, instance_id, admin_id)
 
     result = await db.execute(
         select(FirewallRule).where(FirewallRule.instance_id == instance_id)
@@ -122,6 +120,8 @@ async def get_firewall_rule(
     if not rule:
         raise HTTPException(status_code=404, detail="Rule not found")
 
+    await ensure_instance_access(db, rule.instance_id, user_id)
+
     return FirewallRuleResponse.model_validate(rule)
 
 
@@ -139,6 +139,8 @@ async def update_firewall_rule(
 
     if not rule:
         raise HTTPException(status_code=404, detail="Rule not found")
+
+    await ensure_instance_access(db, rule.instance_id, admin_id)
 
     update_data = data.model_dump(exclude_unset=True)
     for field, value in update_data.items():
@@ -168,6 +170,8 @@ async def delete_firewall_rule(
     if not rule:
         raise HTTPException(status_code=404, detail="Rule not found")
 
+    await ensure_instance_access(db, rule.instance_id, admin_id)
+
     instance_id = rule.instance_id
     await db.delete(rule)
     await db.commit()
@@ -190,6 +194,8 @@ async def move_rule(
 
     if not rule:
         raise HTTPException(status_code=404, detail="Rule not found")
+
+    await ensure_instance_access(db, rule.instance_id, admin_id)
 
     if direction not in ("up", "down"):
         # "top"/"bottom" were accepted historically but silently did nothing;
@@ -261,9 +267,7 @@ async def apply_firewall(
 ):
     """Deploy the instance's desired firewall state (rules, NAT, policy
     routing) to its agent. Synchronous."""
-    result = await db.execute(select(Instance).where(Instance.id == instance_id))
-    if result.scalar_one_or_none() is None:
-        raise HTTPException(status_code=404, detail="Instance not found")
+    await ensure_instance_access(db, instance_id, admin_id)
 
     try:
         await apply_firewall_config(db, instance_id, user_id=admin_id)
@@ -285,6 +289,7 @@ async def list_network_interfaces(
     db: AsyncSession = Depends(get_db),
 ):
     """List network interfaces for an instance"""
+    await ensure_instance_access(db, instance_id, user_id)
     result = await db.execute(
         select(NetworkInterface).where(NetworkInterface.instance_id == instance_id)
     )
@@ -304,6 +309,7 @@ async def list_nat_rules(
     db: AsyncSession = Depends(get_db),
 ):
     """List NAT rules for an instance"""
+    await ensure_instance_access(db, instance_id, user_id)
     result = await db.execute(select(NATRule).where(NATRule.instance_id == instance_id))
     rules = result.scalars().all()
     return [NATRuleResponse.model_validate(r) for r in rules]
@@ -321,6 +327,8 @@ async def create_nat_rule(
     db: AsyncSession = Depends(get_db),
 ):
     """Create a NAT rule"""
+    await ensure_instance_access(db, instance_id, admin_id)
+
     rule = NATRule(
         instance_id=instance_id,
         name=data.name,
@@ -357,6 +365,7 @@ async def list_routing_rules(
     db: AsyncSession = Depends(get_db),
 ):
     """List policy routing rules"""
+    await ensure_instance_access(db, instance_id, user_id)
     result = await db.execute(
         select(RoutingRule)
         .where(RoutingRule.instance_id == instance_id)
@@ -378,6 +387,8 @@ async def create_routing_rule(
     db: AsyncSession = Depends(get_db),
 ):
     """Create a policy routing rule"""
+    await ensure_instance_access(db, instance_id, admin_id)
+
     rule = RoutingRule(
         instance_id=instance_id,
         name=data.name,
@@ -412,6 +423,7 @@ async def list_qos_policies(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
+    await ensure_instance_access(db, instance_id, user_id)
     result = await db.execute(
         select(QoSPolicy)
         .where(QoSPolicy.instance_id == instance_id)
@@ -434,9 +446,7 @@ async def create_qos_policy(
     admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(Instance).where(Instance.id == instance_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Instance not found")
+    await ensure_instance_access(db, instance_id, admin_id)
 
     existing = await db.execute(
         select(QoSPolicy).where(
@@ -507,6 +517,7 @@ async def get_qos_policy(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
+    await ensure_instance_access(db, instance_id, user_id)
     result = await db.execute(
         select(QoSPolicy)
         .where(and_(QoSPolicy.id == policy_id, QoSPolicy.instance_id == instance_id))
@@ -527,6 +538,7 @@ async def update_qos_policy(
     admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
+    await ensure_instance_access(db, instance_id, admin_id)
     result = await db.execute(
         select(QoSPolicy).where(
             and_(QoSPolicy.id == policy_id, QoSPolicy.instance_id == instance_id)
@@ -564,6 +576,7 @@ async def delete_qos_policy(
     admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
+    await ensure_instance_access(db, instance_id, admin_id)
     result = await db.execute(
         select(QoSPolicy).where(
             and_(QoSPolicy.id == policy_id, QoSPolicy.instance_id == instance_id)
@@ -590,6 +603,7 @@ async def apply_qos_now(
     admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
+    await ensure_instance_access(db, instance_id, admin_id)
     result = await db.execute(
         select(QoSPolicy).where(
             and_(QoSPolicy.id == policy_id, QoSPolicy.instance_id == instance_id)
@@ -610,6 +624,7 @@ async def get_qos_stats(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
+    await ensure_instance_access(db, instance_id, user_id)
     result = await db.execute(
         select(QoSPolicy).where(
             and_(QoSPolicy.id == policy_id, QoSPolicy.instance_id == instance_id)
@@ -648,6 +663,7 @@ async def create_qos_class(
     admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
+    await ensure_instance_access(db, instance_id, admin_id)
     result = await db.execute(
         select(QoSPolicy).where(
             and_(QoSPolicy.id == policy_id, QoSPolicy.instance_id == instance_id)
@@ -696,6 +712,7 @@ async def update_qos_class(
     admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
+    await ensure_instance_access(db, instance_id, admin_id)
     result = await db.execute(
         select(QoSClass).where(
             and_(QoSClass.id == class_id, QoSClass.policy_id == policy_id)
@@ -732,6 +749,7 @@ async def delete_qos_class(
     admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
+    await ensure_instance_access(db, instance_id, admin_id)
     result = await db.execute(
         select(QoSClass).where(
             and_(QoSClass.id == class_id, QoSClass.policy_id == policy_id)
@@ -915,6 +933,7 @@ async def block_ip(
     db: AsyncSession = Depends(get_db),
 ):
     """Block an IP address"""
+    await ensure_instance_access(db, instance_id, admin_id)
     try:
         await agent_request(
             db=db,
@@ -947,6 +966,7 @@ async def unblock_ip(
     db: AsyncSession = Depends(get_db),
 ):
     """Unblock an IP address"""
+    await ensure_instance_access(db, instance_id, admin_id)
     try:
         await agent_request(
             db=db,
@@ -974,6 +994,7 @@ async def unblock_ip(
 @router.get("/stats/{instance_id}")
 async def get_firewall_stats(instance_id: int, user_id: int = Depends(require_auth), db: AsyncSession = Depends(get_db)):
     """Get firewall statistics"""
+    await ensure_instance_access(db, instance_id, user_id)
     try:
         result = await agent_request(
             db=db,
@@ -1011,6 +1032,7 @@ async def get_firewall_agent_status(
     apply error. An unreachable agent is a normal answer here (the UI renders
     the instance as offline), so it returns a sentinel body instead of 502.
     """
+    await ensure_instance_access(db, instance_id, user_id)
     try:
         result = await agent_request(
             db=db,
@@ -1041,6 +1063,7 @@ async def rollback_firewall(
     db: AsyncSession = Depends(get_db),
 ):
     """Restore the newest pre-apply snapshot on the firewall agent."""
+    await ensure_instance_access(db, instance_id, admin_id)
     try:
         result = await agent_request(
             db=db,

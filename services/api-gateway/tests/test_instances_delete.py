@@ -97,7 +97,7 @@ async def admin_user():
 
 
 @pytest_asyncio.fixture
-async def instance():
+async def instance(admin_user):
     async with TestSessionLocal() as session:
         item = Instance(
             name="delete-me-instance",
@@ -108,6 +108,10 @@ async def instance():
             capabilities=["firewall"],
         )
         session.add(item)
+        await session.flush()
+        # Instance-scoped writes require the caller to hold the instance.
+        admin = await session.scalar(select(User).where(User.id == admin_user.id))
+        admin.instances = [item.id]
         await session.commit()
         await session.refresh(item)
         yield item
@@ -180,6 +184,14 @@ class TestInstanceDeleteHappyPath:
         )
         assert created.status_code == 201
         created_id = created.json()["id"]
+
+        # Instance-scoped writes require the caller to hold the instance.
+        async with TestSessionLocal() as session:
+            admin = (
+                await session.execute(select(User).where(User.id == admin_user.id))
+            ).scalar_one()
+            admin.instances = list(admin.instances or []) + [created_id]
+            await session.commit()
 
         rows = await _audit_rows("instance")
         assert len(rows) == 1

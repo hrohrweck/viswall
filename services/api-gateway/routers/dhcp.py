@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import List
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from shared.models import (
     DHCPServer,
     DHCPSubnet,
     Instance,
+    User,
 )
 from shared.schemas import (
     DHCPLeaseReleaseResponse,
@@ -38,7 +39,25 @@ from shared.schemas import (
 )
 from shared.security import require_admin, require_auth
 
+from .access import ensure_instance_access
+
 router = APIRouter()
+
+
+async def _server_instance_id(db: AsyncSession, server_id: int):
+    result = await db.execute(
+        select(DHCPServer.instance_id).where(DHCPServer.id == server_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def _subnet_instance_id(db: AsyncSession, subnet_id: int):
+    result = await db.execute(
+        select(DHCPServer.instance_id)
+        .join(DHCPSubnet, DHCPSubnet.server_id == DHCPServer.id)
+        .where(DHCPSubnet.id == subnet_id)
+    )
+    return result.scalar_one_or_none()
 
 
 def _validate_lease_windows(
@@ -86,7 +105,7 @@ async def list_servers(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
+    await ensure_instance_access(db, instance_id, user_id)
     result = await db.execute(
         select(DHCPServer).where(DHCPServer.instance_id == instance_id).order_by(DHCPServer.id)
     )
@@ -114,9 +133,7 @@ async def create_server(
     user_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    instance_result = await db.execute(select(Instance).where(Instance.id == instance_id))
-    if not instance_result.scalar_one_or_none():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Instance not found")
+    await ensure_instance_access(db, instance_id, user_id)
 
     _validate_server_families(data.dhcpv4_enabled, data.dhcpv6_enabled)
     _validate_ha_settings(data.ha_enabled, data.ha_peer_address)
@@ -156,11 +173,11 @@ async def get_server(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
     result = await db.execute(select(DHCPServer).where(DHCPServer.id == server_id))
     server = result.scalar_one_or_none()
     if not server:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP server not found")
+    await ensure_instance_access(db, server.instance_id, user_id)
     count_result = await db.execute(
         select(func.count(DHCPSubnet.id)).where(DHCPSubnet.server_id == server.id)
     )
@@ -180,6 +197,8 @@ async def update_server(
     server = result.scalar_one_or_none()
     if not server:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP server not found")
+
+    await ensure_instance_access(db, server.instance_id, user_id)
 
     update_data = data.model_dump(exclude_unset=True)
 
@@ -239,6 +258,7 @@ async def delete_server(
     server = result.scalar_one_or_none()
     if not server:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP server not found")
+    await ensure_instance_access(db, server.instance_id, user_id)
     instance_id = server.instance_id
     await db.delete(server)
     await db.commit()
@@ -263,6 +283,8 @@ async def server_action(
     server = result.scalar_one_or_none()
     if not server:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP server not found")
+
+    await ensure_instance_access(db, server.instance_id, user_id)
 
     allowed = {"start", "stop", "reload"}
     if action not in allowed:
@@ -292,7 +314,7 @@ async def list_subnets(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
+    await ensure_instance_access(db, await _server_instance_id(db, server_id), user_id)
     result = await db.execute(
         select(DHCPSubnet).where(DHCPSubnet.server_id == server_id).order_by(DHCPSubnet.id)
     )
@@ -332,6 +354,8 @@ async def create_subnet(
     server = server_result.scalar_one_or_none()
     if not server:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP server not found")
+
+    await ensure_instance_access(db, server.instance_id, user_id)
 
     _assert_subnet_type_allowed(server, data.type.value)
     _validate_lease_windows(data.lease_time_min, data.lease_time_default, data.lease_time_max)
@@ -374,11 +398,12 @@ async def get_subnet(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
     result = await db.execute(select(DHCPSubnet).where(DHCPSubnet.id == subnet_id))
     subnet = result.scalar_one_or_none()
     if not subnet:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP subnet not found")
+
+    await ensure_instance_access(db, await _subnet_instance_id(db, subnet_id), user_id)
 
     pools_count = await db.execute(select(func.count(DHCPPool.id)).where(DHCPPool.subnet_id == subnet.id))
     reservations_count = await db.execute(
@@ -405,6 +430,8 @@ async def update_subnet(
     subnet = result.scalar_one_or_none()
     if not subnet:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP subnet not found")
+
+    await ensure_instance_access(db, await _subnet_instance_id(db, subnet_id), user_id)
 
     update_data = data.model_dump(exclude_unset=True)
 
@@ -441,6 +468,7 @@ async def delete_subnet(
     subnet = result.scalar_one_or_none()
     if not subnet:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP subnet not found")
+    await ensure_instance_access(db, await _subnet_instance_id(db, subnet_id), user_id)
     server_result = await db.execute(select(DHCPServer).where(DHCPServer.id == subnet.server_id))
     server = server_result.scalar_one()
     await db.delete(subnet)
@@ -461,7 +489,7 @@ async def list_pools(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
+    await ensure_instance_access(db, await _subnet_instance_id(db, subnet_id), user_id)
     result = await db.execute(
         select(DHCPPool).where(DHCPPool.subnet_id == subnet_id).order_by(DHCPPool.id)
     )
@@ -483,6 +511,7 @@ async def create_pool(
     subnet = subnet_result.scalar_one_or_none()
     if not subnet:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP subnet not found")
+    await ensure_instance_access(db, await _subnet_instance_id(db, subnet_id), user_id)
     if data.type.value != subnet.type:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -524,6 +553,8 @@ async def update_pool(
     if not pool:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP pool not found")
 
+    await ensure_instance_access(db, await _subnet_instance_id(db, pool.subnet_id), user_id)
+
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(pool, field, value)
 
@@ -555,6 +586,8 @@ async def delete_pool(
     if not pool:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP pool not found")
 
+    await ensure_instance_access(db, await _subnet_instance_id(db, pool.subnet_id), user_id)
+
     subnet_result = await db.execute(select(DHCPSubnet).where(DHCPSubnet.id == pool.subnet_id))
     subnet = subnet_result.scalar_one()
     server_result = await db.execute(select(DHCPServer).where(DHCPServer.id == subnet.server_id))
@@ -578,7 +611,7 @@ async def list_reservations(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
+    await ensure_instance_access(db, await _subnet_instance_id(db, subnet_id), user_id)
     result = await db.execute(
         select(DHCPReservation)
         .where(DHCPReservation.subnet_id == subnet_id)
@@ -602,6 +635,7 @@ async def create_reservation(
     subnet = subnet_result.scalar_one_or_none()
     if not subnet:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP subnet not found")
+    await ensure_instance_access(db, await _subnet_instance_id(db, subnet_id), user_id)
     if data.type.value != subnet.type:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -649,6 +683,8 @@ async def update_reservation(
             detail="DHCP reservation not found",
         )
 
+    await ensure_instance_access(db, await _subnet_instance_id(db, reservation.subnet_id), user_id)
+
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(reservation, field, value)
 
@@ -687,6 +723,8 @@ async def delete_reservation(
             detail="DHCP reservation not found",
         )
 
+    await ensure_instance_access(db, await _subnet_instance_id(db, reservation.subnet_id), user_id)
+
     subnet_result = await db.execute(
         select(DHCPSubnet).where(DHCPSubnet.id == reservation.subnet_id)
     )
@@ -712,7 +750,7 @@ async def list_options(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
+    await ensure_instance_access(db, await _subnet_instance_id(db, subnet_id), user_id)
     result = await db.execute(
         select(DHCPOption).where(DHCPOption.subnet_id == subnet_id).order_by(DHCPOption.id)
     )
@@ -734,6 +772,7 @@ async def create_option(
     subnet = subnet_result.scalar_one_or_none()
     if not subnet:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP subnet not found")
+    await ensure_instance_access(db, await _subnet_instance_id(db, subnet_id), user_id)
     if data.type.value != subnet.type:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -775,6 +814,8 @@ async def update_option(
     if not option:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP option not found")
 
+    await ensure_instance_access(db, await _subnet_instance_id(db, option.subnet_id), user_id)
+
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(option, field, value)
 
@@ -806,6 +847,8 @@ async def delete_option(
     if not option:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP option not found")
 
+    await ensure_instance_access(db, await _subnet_instance_id(db, option.subnet_id), user_id)
+
     subnet_result = await db.execute(select(DHCPSubnet).where(DHCPSubnet.id == option.subnet_id))
     subnet = subnet_result.scalar_one()
     server_result = await db.execute(select(DHCPServer).where(DHCPServer.id == subnet.server_id))
@@ -829,7 +872,7 @@ async def list_subnet_leases(
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
+    await ensure_instance_access(db, await _subnet_instance_id(db, subnet_id), user_id)
     result = await db.execute(
         select(DHCPLease)
         .where(DHCPLease.subnet_id == subnet_id)
@@ -840,15 +883,36 @@ async def list_subnet_leases(
 
 @router.get("/leases/active", response_model=List[DHCPLeaseResponse])
 async def list_active_leases(
+    instance_id: Optional[int] = Query(default=None),
     user_id: int = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    _ = user_id
-    result = await db.execute(
+    """Active leases across instances.
+
+    With ``instance_id`` the caller must hold that instance and only its
+    leases are returned. Without it, every instance is resolved and gated
+    (the metrics-query precedent): non-superadmins without full access get
+    403, superadmins see everything.
+    """
+    query = (
         select(DHCPLease)
+        .join(DHCPSubnet, DHCPLease.subnet_id == DHCPSubnet.id)
+        .join(DHCPServer, DHCPSubnet.server_id == DHCPServer.id)
         .where(DHCPLease.state == "active")
-        .order_by(DHCPLease.id.desc())
     )
+    if instance_id is not None:
+        await ensure_instance_access(db, instance_id, user_id)
+        query = query.where(DHCPServer.instance_id == instance_id)
+    else:
+        instance_ids = [r[0] for r in (await db.execute(select(Instance.id))).all()]
+        user = await db.scalar(select(User).where(User.id == user_id))
+        if user is None or (
+            user.role != "superadmin"
+            and set(instance_ids) - set(user.instances or [])
+        ):
+            raise HTTPException(status_code=403, detail="Access denied to this instance")
+
+    result = await db.execute(query.order_by(DHCPLease.id.desc()))
     return [DHCPLeaseResponse.model_validate(item) for item in result.scalars().all()]
 
 
@@ -862,6 +926,8 @@ async def release_lease(
     lease = result.scalar_one_or_none()
     if not lease:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DHCP lease not found")
+
+    await ensure_instance_access(db, await _subnet_instance_id(db, lease.subnet_id), user_id)
 
     lease.state = "released"
     now = datetime.utcnow()

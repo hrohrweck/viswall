@@ -156,7 +156,7 @@ export function DHCPServers() {
     isError: leasesError,
     refetch: refetchLeases,
   } = useDHCPLeases(selectedSubnet?.id || 0)
-  const { data: activeLeases } = useDHCPActiveLeases(!!selectedInstanceId)
+  const { data: activeLeases } = useDHCPActiveLeases(selectedInstanceId || undefined)
 
   const createServerMutation = useCreateDHCPServer(selectedInstanceId || 0)
   const createSubnetMutation = useCreateDHCPSubnet(selectedServer?.id || 0)

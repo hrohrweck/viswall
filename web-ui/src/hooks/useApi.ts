@@ -158,7 +158,8 @@ const queryKeys = {
   dhcpReservations: (subnetId: number) => ['dhcp-reservations', subnetId] as const,
   dhcpOptions: (subnetId: number) => ['dhcp-options', subnetId] as const,
   dhcpLeases: (subnetId: number) => ['dhcp-leases', subnetId] as const,
-  dhcpLeasesActive: ['dhcp-leases', 'active'] as const,
+  dhcpLeasesActive: (instanceId?: number) =>
+    instanceId ? (['dhcp-leases', 'active', instanceId] as const) : (['dhcp-leases', 'active'] as const),
   llmProviders: ['llm-providers'] as const,
   llmProvider: (id: number) => ['llm-providers', id] as const,
   llmModels: (providerId?: number) => ['llm-models', providerId] as const,
@@ -1789,14 +1790,16 @@ export function useDHCPLeases(subnetId: number) {
   })
 }
 
-export function useDHCPActiveLeases(enabled = true) {
+export function useDHCPActiveLeases(instanceId?: number) {
   return useQuery<DHCPLease[]>({
-    queryKey: queryKeys.dhcpLeasesActive,
+    queryKey: queryKeys.dhcpLeasesActive(instanceId),
     queryFn: async () => {
-      const { data } = await api.get('/dhcp/leases/active')
+      const { data } = await api.get('/dhcp/leases/active', {
+        params: instanceId ? { instance_id: instanceId } : undefined,
+      })
       return data
     },
-    enabled,
+    enabled: (instanceId ?? 0) > 0,
     refetchInterval: 20000,
   })
 }
@@ -1810,7 +1813,7 @@ export function useReleaseDHCPLease(subnetId: number) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.dhcpLeases(subnetId) })
-      queryClient.invalidateQueries({ queryKey: queryKeys.dhcpLeasesActive })
+      queryClient.invalidateQueries({ queryKey: queryKeys.dhcpLeasesActive() })
       queryClient.invalidateQueries({ queryKey: ['dhcp-subnets'] })
     },
   })

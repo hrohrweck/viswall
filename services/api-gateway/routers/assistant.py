@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
@@ -11,6 +12,7 @@ from shared.llm_assistant import (
     LLMConfigurationAssistant, AssistantContext,
     AssistantIntent
 )
+from .access import ensure_instance_access
 
 router = APIRouter()
 
@@ -103,6 +105,8 @@ async def chat_with_assistant(
     - Explaining configurations
     - Troubleshooting issues
     """
+    if request.instance_id is not None:
+        await ensure_instance_access(db, request.instance_id, user_id)
 
     # Initialize assistant with database session for provider registry lookup
     assistant = LLMConfigurationAssistant(db=db)
@@ -185,14 +189,17 @@ async def chat_with_assistant(
 @router.post("/suggest-firewall-rule", response_model=RuleSuggestionResponse)
 async def suggest_firewall_rule(
     request: RuleSuggestionRequest,
-    user_id: int = Depends(require_auth)
+    user_id: int = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
 ):
     """
     Get a firewall rule suggestion from a natural language description.
     
     Example: "Allow web server access from anywhere"
     """
-    
+    if request.instance_id is not None:
+        await ensure_instance_access(db, request.instance_id, user_id)
+
     assistant = LLMConfigurationAssistant()
     context = AssistantContext(instance_id=request.instance_id, user_role="admin")
     
@@ -218,14 +225,17 @@ async def suggest_firewall_rule(
 @router.post("/generate-tests", response_model=TestGenerationResponse)
 async def generate_tests(
     request: TestGenerationRequest,
-    user_id: int = Depends(require_auth)
+    user_id: int = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
 ):
     """
     Generate test cases based on a description.
     
     Example: "Test that web traffic works but SSH is blocked from outside"
     """
-    
+    if request.instance_id is not None:
+        await ensure_instance_access(db, request.instance_id, user_id)
+
     assistant = LLMConfigurationAssistant()
     context = AssistantContext(
         instance_id=request.instance_id,
@@ -329,12 +339,15 @@ async def troubleshoot_issue(
     description: str,
     instance_id: Optional[int] = None,
     current_config: Optional[Dict] = None,
-    user_id: int = Depends(require_auth)
+    user_id: int = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
 ):
     """
     Get troubleshooting assistance for a network/firewall issue.
     """
-    
+    if instance_id is not None:
+        await ensure_instance_access(db, instance_id, user_id)
+
     assistant = LLMConfigurationAssistant()
     context = AssistantContext(
         instance_id=instance_id,

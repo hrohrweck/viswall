@@ -8,6 +8,7 @@ from shared.models import MailDomain
 from shared.schemas import MailDomainResponse
 from shared.security import require_auth, require_admin
 from shared.audit_logger import log_audit
+from .access import ensure_instance_access
 
 router = APIRouter()
 
@@ -26,6 +27,8 @@ async def get_groupware_status(
 
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
+
+    await ensure_instance_access(db, domain.instance_id, user_id)
 
     return {
         "domain_id": domain_id,
@@ -49,6 +52,8 @@ async def enable_groupware(
 
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
+
+    await ensure_instance_access(db, domain.instance_id, admin_id)
 
     domain.groupware_enabled = True
     await db.commit()
@@ -80,6 +85,8 @@ async def disable_groupware(
 
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
+
+    await ensure_instance_access(db, domain.instance_id, admin_id)
 
     domain.groupware_enabled = False
     await db.commit()
@@ -115,6 +122,8 @@ async def get_groupware_stats(
 
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
+
+    await ensure_instance_access(db, domain.instance_id, admin_id)
 
     if not domain.groupware_enabled:
         return {

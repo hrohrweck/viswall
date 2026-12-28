@@ -13,7 +13,6 @@ from shared.models import (
     VPNClient,
     VPNConnection,
     VPNRoute,
-    Instance,
 )
 from shared.schemas import (
     VPNServerCreate,
@@ -43,11 +42,19 @@ from shared.security import require_auth, require_admin
 from shared.audit_logger import log_audit
 from utils.agent_client import agent_request, AgentClientError, log_agent_dispatch
 from utils.firewall_dispatch import apply_vpn_config, VPN_AGENT_SERVICE
+from .access import ensure_instance_access
 
 router = APIRouter()
 
 # WireGuard public keys are 32 bytes rendered as 44 base64 chars + "=".
 _WG_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+
+
+async def _server_instance_id(db: AsyncSession, server_id: int):
+    result = await db.execute(
+        select(VPNServer.instance_id).where(VPNServer.id == server_id)
+    )
+    return result.scalar_one_or_none()
 
 # Console defaults for a freshly initialized site-to-site tunnel (todo 24).
 # allowed_ips deliberately defaults to the plan's canonical management subnet
@@ -128,6 +135,7 @@ async def list_servers(
     The response model carries no ``private_key`` — a non-admin list can
     never expose the site-to-site tunnel private key.
     """
+    await ensure_instance_access(db, instance_id, user_id)
     result = await db.execute(
         select(VPNServer).where(VPNServer.instance_id == instance_id)
     )
@@ -144,6 +152,8 @@ async def create_server(
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new VPN server"""
+    await ensure_instance_access(db, instance_id, user_id)
+
     # Set default ports based on protocol
     port_mapping = {
         VPNProtocol.WIREGUARD: 51820,
@@ -222,6 +232,8 @@ async def get_server(
             detail="VPN server not found"
         )
 
+    await ensure_instance_access(db, server.instance_id, user_id)
+
     return VPNServerResponse.model_validate(server)
 
 
@@ -243,6 +255,8 @@ async def update_server(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="VPN server not found"
         )
+
+    await ensure_instance_access(db, server.instance_id, user_id)
 
     update_data = data.model_dump(exclude_unset=True)
     for field, value in update_data.items():
@@ -277,6 +291,8 @@ async def delete_server(
             detail="VPN server not found"
         )
 
+    await ensure_instance_access(db, server.instance_id, user_id)
+
     await db.delete(server)
     await db.commit()
     # Audit log
@@ -301,6 +317,8 @@ async def start_server(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="VPN server not found"
         )
+
+    await ensure_instance_access(db, server.instance_id, user_id)
 
     try:
         await agent_request(
@@ -344,6 +362,8 @@ async def stop_server(
             detail="VPN server not found"
         )
 
+    await ensure_instance_access(db, server.instance_id, user_id)
+
     try:
         await agent_request(
             db=db,
@@ -385,6 +405,8 @@ async def restart_server(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="VPN server not found"
         )
+
+    await ensure_instance_access(db, server.instance_id, user_id)
 
     server.status = VPNStatus.RESTARTING.value
     await db.commit()
@@ -439,6 +461,8 @@ async def get_server_stats(
             detail="VPN server not found"
         )
 
+    await ensure_instance_access(db, server.instance_id, user_id)
+
     # Get active connections
     conn_result = await db.execute(
         select(VPNConnection).where(
@@ -492,6 +516,7 @@ async def list_clients(
     The response model carries no config fields — a non-admin list can never
     expose the generated config (which embeds the raw WireGuard private key).
     """
+    await ensure_instance_access(db, await _server_instance_id(db, server_id), user_id)
     result = await db.execute(
         select(VPNClient).where(VPNClient.server_id == server_id)
     )
@@ -518,6 +543,8 @@ async def create_client(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="VPN server not found"
         )
+
+    await ensure_instance_access(db, server.instance_id, user_id)
 
     # Generate keys via the agent for WireGuard (no more placeholder_... keys).
     public_key = None
@@ -590,6 +617,8 @@ async def bulk_create_clients(
             detail="VPN server not found"
         )
 
+    await ensure_instance_access(db, server.instance_id, user_id)
+
     clients = []
     for i in range(data.count):
         name = f"{data.name_prefix}_{i + 1}"
@@ -654,6 +683,10 @@ async def get_client(
             detail="VPN client not found"
         )
 
+    await ensure_instance_access(
+        db, await _server_instance_id(db, client.server_id), user_id
+    )
+
     return VPNClientResponse.model_validate(client)
 
 
@@ -680,6 +713,10 @@ async def update_client(
         select(VPNServer).where(VPNServer.id == client.server_id)
     )
     server = server_result.scalar_one_or_none()
+
+    await ensure_instance_access(
+        db, server.instance_id if server else None, user_id
+    )
 
     def _snapshot(c):
         return {
@@ -736,6 +773,10 @@ async def delete_client(
     )
     server = result.scalar_one_or_none()
 
+    await ensure_instance_access(
+        db, server.instance_id if server else None, user_id
+    )
+
     await db.delete(client)
     # Audit row written in the same transaction as the delete: log_audit
     # commits, so the delete and the audit entry persist together or not
@@ -781,6 +822,8 @@ async def download_client_config(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="VPN server not found"
         )
+
+    await ensure_instance_access(db, server.instance_id, user_id)
 
     # Determine config format
     config_format = format
@@ -841,6 +884,8 @@ async def regenerate_client_credentials(
             detail="VPN server not found"
         )
 
+    await ensure_instance_access(db, server.instance_id, user_id)
+
     # Generate new keys via the agent for WireGuard (no placeholder material).
     private_key = None
     if server.protocol == VPNProtocol.WIREGUARD.value:
@@ -890,6 +935,7 @@ async def list_connections(
     db: AsyncSession = Depends(get_db),
 ):
     """List active connections for a server"""
+    await ensure_instance_access(db, await _server_instance_id(db, server_id), user_id)
     result = await db.execute(
         select(VPNConnection).where(
             and_(
@@ -934,6 +980,7 @@ async def list_connection_history(
     db: AsyncSession = Depends(get_db),
 ):
     """List historical connections"""
+    await ensure_instance_access(db, await _server_instance_id(db, server_id), user_id)
     result = await db.execute(
         select(VPNConnection)
         .where(VPNConnection.server_id == server_id)
@@ -986,6 +1033,10 @@ async def disconnect_client(
             detail="Connection not found"
         )
 
+    await ensure_instance_access(
+        db, await _server_instance_id(db, connection.server_id), user_id
+    )
+
     connection.status = "disconnected"
     connection.disconnected_at = datetime.utcnow()
     connection.disconnect_reason = "admin_disconnect"
@@ -1005,6 +1056,7 @@ async def list_routes(
     db: AsyncSession = Depends(get_db),
 ):
     """List VPN-specific routes (for split tunneling)"""
+    await ensure_instance_access(db, await _server_instance_id(db, server_id), user_id)
     result = await db.execute(
         select(VPNRoute)
         .where(VPNRoute.server_id == server_id)
@@ -1022,6 +1074,14 @@ async def create_route(
     db: AsyncSession = Depends(get_db),
 ):
     """Add a route to the VPN configuration"""
+    server = await db.scalar(select(VPNServer).where(VPNServer.id == server_id))
+    if not server:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="VPN server not found"
+        )
+    await ensure_instance_access(db, server.instance_id, user_id)
+
     # Get next order index
     result = await db.execute(
         select(func.count(VPNRoute.id)).where(VPNRoute.server_id == server_id)
@@ -1064,6 +1124,10 @@ async def delete_route(
             detail="Route not found"
         )
 
+    await ensure_instance_access(
+        db, await _server_instance_id(db, route.server_id), user_id
+    )
+
     await db.delete(route)
     await db.commit()
 
@@ -1085,17 +1149,7 @@ async def initialize_site_to_site(
     db: AsyncSession = Depends(get_db),
 ):
     """Initialize a site-to-site VPN tunnel and push it to the VPN agent."""
-    # Check local instance exists
-    result = await db.execute(
-        select(Instance).where(Instance.id == local_instance_id)
-    )
-    instance = result.scalar_one_or_none()
-
-    if not instance:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Local instance not found"
-        )
+    await ensure_instance_access(db, local_instance_id, user_id)
 
     _validate_remote_endpoint(remote_endpoint)
     _validate_wg_public_key(remote_public_key)
@@ -1188,6 +1242,7 @@ async def get_site_to_site_status(
     db: AsyncSession = Depends(get_db),
 ):
     """Get status of all site-to-site connections, enriched with live agent state."""
+    await ensure_instance_access(db, instance_id, user_id)
     result = await db.execute(
         select(VPNServer).where(
             and_(
