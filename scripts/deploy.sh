@@ -2,15 +2,23 @@
 # Viswall server-side deploy: pin checkout, back up DB, pull prebuilt GHCR images,
 # restart the stack, health-gate, and roll back to the last good tag on failure.
 #
-# Usage: ./scripts/deploy.sh <tag> <sha>
+# Usage: ./scripts/deploy.sh [--allow-migrations] <tag> <sha>
 #   e.g. ./scripts/deploy.sh sha-abc1234 abc1234567890abcdef1234567890abcdef1234
 #
 # Invoked by .github/workflows/deploy.yml over SSH. Can also be run manually
 # from the server checkout. See docs/DEPLOYMENT.md.
 set -euo pipefail
 
-TAG="${1:?usage: deploy.sh <tag> <sha>}"
-SHA="${2:?usage: deploy.sh <tag> <sha>}"
+ALLOW_MIGRATIONS=0
+_ARGS=()
+for _arg in "$@"; do
+    case "$_arg" in
+        --allow-migrations) ALLOW_MIGRATIONS=1 ;;
+        *) _ARGS+=("$_arg") ;;
+    esac
+done
+TAG="${_ARGS[0]:?usage: deploy.sh [--allow-migrations] <tag> <sha>}"
+SHA="${_ARGS[1]:?usage: deploy.sh [--allow-migrations] <tag> <sha>}"
 
 DEPLOY_DIR="${DEPLOY_DIR:-/opt/viswall}"        # repo checkout on the server
 COMPOSE_DIR="$DEPLOY_DIR/deployments/docker"
@@ -19,6 +27,7 @@ HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-300}"         # seconds per health gate
 BACKUP_DIR="${BACKUP_DIR:-$COMPOSE_DIR/backups}"
 KEEP_BACKUPS=10
 LAST_GOOD_FILE="$COMPOSE_DIR/.last-good-tag"
+MIGRATION_MARKER="$DEPLOY_DIR/.migrations-this-deploy"   # set on --allow-migrations deploys; disables auto-rollback while present
 
 # Re-exec from a stable path: step 1 checks out a different commit, which would
 # otherwise swap this script's file while bash is still reading it.
@@ -50,8 +59,9 @@ git -C "$DEPLOY_DIR" fetch origin main
 if git -C "$DEPLOY_DIR" cat-file -e "$SHA^{commit}" 2>/dev/null; then
     git -C "$DEPLOY_DIR" reset --hard "$SHA"
 else
-    log "WARNING: $SHA not found locally — falling back to origin/main"
-    git -C "$DEPLOY_DIR" reset --hard origin/main
+    # No origin/main fallback: the pushed images were built from $SHA, nothing else.
+    log "FAIL: release SHA $SHA not found on origin"
+    exit 2
 fi
 
 # ---------------------------------------------------------------------------
@@ -63,7 +73,7 @@ if docker compose -f docker-compose.yml ps --services --filter status=running | 
     docker compose -f docker-compose.yml exec -T postgres \
         pg_dump -U viswall viswall \
         | gzip > "$BACKUP_DIR/viswall-$(date +%Y%m%d-%H%M%S).sql.gz" \
-        || log "WARNING: pg_dump failed — continuing without a fresh backup"
+        || { log "FAIL: pg_dump failed — aborting without a fresh backup"; exit 2; }
     ls -1t "$BACKUP_DIR"/viswall-*.sql.gz 2>/dev/null | tail -n +"$((KEEP_BACKUPS + 1))" | xargs -r rm -f
 else
     log "postgres not running — skipping backup"
@@ -77,6 +87,30 @@ if [ "${VISWALL_SKIP_PULL:-0}" != "1" ]; then
     log "Pulling images for tag $TAG"
     VISWALL_TAG="$TAG" $COMPOSE pull
 fi
+
+# ---------------------------------------------------------------------------
+# 3.5 Migration gate: the api-gateway CMD runs `alembic upgrade head` on
+#     startup, so `up` with a migration-bearing image mutates the DB before
+#     any health gate can judge it — and an OLD image against a newer-schema
+#     DB cannot even start (alembic "Can't locate revision", gunicorn never
+#     execs), which is why auto-rollback is disabled while the schema is
+#     ahead. The gate therefore stops the deploy BEFORE up unless the
+#     operator passes --allow-migrations, and a marker records that state.
+#     Unreadable revisions fail closed: both empty → proceed; anything else
+#     unequal → migration-bearing.
+# ---------------------------------------------------------------------------
+db_revision="$(VISWALL_TAG="$TAG" $COMPOSE exec -T postgres psql -U viswall -d viswall -tc "SELECT version_num FROM alembic_version" 2>/dev/null | tr -d '[:space:]' || true)"
+image_heads="$(VISWALL_TAG="$TAG" $COMPOSE run --rm --no-deps api-gateway python -m alembic heads 2>/dev/null | grep -E '^[0-9a-f]' | head -1 | cut -d' ' -f1 || true)"
+
+if [ "$db_revision" != "$image_heads" ]; then
+    if [ "$ALLOW_MIGRATIONS" != "1" ]; then
+        log "FAIL: deploy carries DB migrations; rerun with --allow-migrations"
+        exit 2
+    fi
+    log "Migration-bearing deploy allowed (--allow-migrations): auto-rollback disabled while the schema is ahead"
+    echo "$TAG" > "$MIGRATION_MARKER"
+fi
+
 log "Applying stack at tag $TAG"
 VISWALL_TAG="$TAG" $COMPOSE_UP up -d --remove-orphans
 
@@ -113,6 +147,11 @@ wait_for() {
 }
 
 rollback() {
+    if [ -f "$MIGRATION_MARKER" ]; then
+        log "MIGRATION-BEARING DEPLOY: auto-rollback disabled (schema is ahead of the rolled-back image)"
+        log "Runbook: re-deploy the SAME NEW tag, or manually reset the DB alembic_version before any rollback."
+        exit "${1:-1}"
+    fi
     if [ -f "$LAST_GOOD_FILE" ]; then
         OLD_TAG="$(cat "$LAST_GOOD_FILE")"
         log "Rolling back to $OLD_TAG"
@@ -124,7 +163,9 @@ rollback() {
     fi
     # Exit codes distinguish why: 1 = health gate, 3 = regression suite (the
     # remote wrapper must NOT retry a rolled-back deploy — the outcome is
-    # deterministic and retrying would put the bad version live again).
+    # deterministic and retrying would put the bad version live again);
+    # 2 = pre-flight abort (unknown SHA / failed backup) before any server
+    # state changed.
     exit "${1:-1}"
 }
 
@@ -173,5 +214,6 @@ fi
 # 5. Success: record the known-good tag, tidy up.
 # ---------------------------------------------------------------------------
 echo "$TAG" > "$LAST_GOOD_FILE"
+rm -f "$MIGRATION_MARKER"
 docker image prune -f > /dev/null 2>&1 || true
 log "Deployed $TAG ($SHA) successfully"

@@ -27,7 +27,7 @@ effect is `last_login` on that user.
 | Login + JWT round-trip | `POST /api/v1/auth/login`, `GET /api/v1/auth/me` |
 | Core listings | instances, users, audit log, metrics overview |
 | Instance-scoped reads (first instance) | firewall rules, mail domains, DNS/VPN/DHCP servers, metrics dashboard |
-| Prometheus scrape endpoint | `GET /metrics` |
+| Public /health end-to-end (pinned shape) | `GET /health` |
 
 All instance-scoped endpoints are DB-backed and tolerate empty tables, so
 the suite passes on a freshly provisioned stack. Redirects are treated as

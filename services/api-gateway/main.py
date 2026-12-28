@@ -1,11 +1,16 @@
 from fastapi import FastAPI, Depends, HTTPException, status, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from contextlib import asynccontextmanager
 import asyncio
 import logging
 import os
 import time
+
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from routers import auth, instances, users, firewall, mail, metrics, routing, audit, vpn, firewall_simulation, assistant, groupware, llm_admin, dns, dhcp, network
 from bootstrap import bootstrap_first_admin
@@ -150,7 +155,13 @@ app.include_router(
 
 
 @app.get("/health", tags=["Health"])
-async def health_check():
+async def health_check(db: AsyncSession = Depends(get_db)):
+    try:
+        await db.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        # 503 body is pinned: scripts/deploy.sh and tests/post_deploy/smoke.py
+        # gate deploys on this endpoint.
+        return JSONResponse(status_code=503, content={"status": "unhealthy"})
     return {"status": "healthy", "service": "viswall-api-gateway"}
 
 
