@@ -1,6 +1,10 @@
 import pytest
 from httpx import AsyncClient
 from prometheus_client import generate_latest
+from sqlalchemy.exc import OperationalError
+
+from main import app
+from shared.database import get_db
 
 pytestmark = pytest.mark.asyncio
 
@@ -43,10 +47,40 @@ async def test_metrics_endpoint_label_is_route_template(client: AsyncClient):
     assert unmatched_path not in exposition_after
 
 
+class _FakeSession:
+    def __init__(self, error=None):
+        self._error = error
+
+    async def execute(self, query):
+        if self._error is not None:
+            raise self._error
+        return None
+
+
 async def test_health_check(client: AsyncClient):
-    response = await client.get("/health")
+    async def _healthy_db():
+        yield _FakeSession()
+
+    app.dependency_overrides[get_db] = _healthy_db
+    try:
+        response = await client.get("/health")
+    finally:
+        app.dependency_overrides.pop(get_db, None)
     assert response.status_code == 200
-    assert response.json()["status"] == "healthy"
+    assert response.json() == {"status": "healthy", "service": "viswall-api-gateway"}
+
+
+async def test_health_db_failure(client: AsyncClient):
+    async def _broken_db():
+        yield _FakeSession(error=OperationalError("SELECT 1", {}, Exception("connection refused")))
+
+    app.dependency_overrides[get_db] = _broken_db
+    try:
+        response = await client.get("/health")
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+    assert response.status_code == 503
+    assert response.json() == {"status": "unhealthy"}
 
 
 async def test_api_info(client: AsyncClient):

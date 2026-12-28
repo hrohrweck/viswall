@@ -229,11 +229,18 @@ def c_metrics_overview(token_box):
     return ok
 
 
-def c_prometheus():
-    """GET /metrics — Prometheus scrape endpoint exposed."""
-    status, body = http("GET", "/metrics", expect_json=False)
-    ok = status == 200 and len(body) > 0
-    check("prometheus /metrics", ok, "HTTP %s" % status)
+def c_health_public():
+    """GET /health through the public entry — shape pinned for the deploy gate.
+
+    The old c_prometheus checked public GET /metrics, which is now refused
+    at both nginx layers (Prometheus scrapes api-gateway:8000 directly, so
+    the public proxy never needed to expose it). This keeps a public
+    end-to-end health assertion with the exact body contract deploy.sh's
+    health gate and this suite depend on.
+    """
+    status, body = http("GET", "/health")
+    ok = status == 200 and isinstance(body, dict) and body.get("status") == "healthy"
+    check("public /health (pinned shape)", ok, "HTTP %s" % status)
     return ok
 
 
@@ -276,7 +283,7 @@ def main():
     c_users(token_box)
     c_audit(token_box)
     c_metrics_overview(token_box)
-    c_prometheus()
+    c_health_public()
 
     print("-" * 60)
     failed = [r for r in _results if r[1] is False]
