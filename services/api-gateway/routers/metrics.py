@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_
 from typing import List, Dict, Any
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from shared.database import get_db
 from shared.models import (
@@ -83,7 +83,8 @@ async def query_metrics(
     if query.end_time:
         stmt = stmt.where(MetricSnapshot.timestamp <= query.end_time)
 
-    stmt = stmt.order_by(MetricSnapshot.timestamp.desc())
+    # Bounded response: newest snapshots win, the cap guards memory/serialization
+    stmt = stmt.order_by(MetricSnapshot.timestamp.desc()).limit(50_000)
 
     result = await db.execute(stmt)
     snapshots = result.scalars().all()
@@ -114,12 +115,17 @@ async def get_metrics_summary(
 
     summaries = []
     for inst_id in instance_ids:
-        stmt = select(MetricSnapshot).where(
-            and_(
-                MetricSnapshot.instance_id == inst_id,
-                MetricSnapshot.timestamp >= query.start_time if query.start_time else True,
-                MetricSnapshot.timestamp <= query.end_time if query.end_time else True,
+        # MetricsQuery's validator guarantees start_time is set (now-30d default)
+        stmt = (
+            select(MetricSnapshot)
+            .where(
+                and_(
+                    MetricSnapshot.instance_id == inst_id,
+                    MetricSnapshot.timestamp >= query.start_time,
+                    MetricSnapshot.timestamp <= query.end_time if query.end_time else True,
+                )
             )
+            .order_by(MetricSnapshot.timestamp.asc())
         )
         result = await db.execute(stmt)
         snapshots = result.scalars().all()
@@ -138,7 +144,7 @@ async def get_metrics_summary(
                     network_out_total=0,
                     mail_total_inbound=0,
                     mail_total_outbound=0,
-                    period_start=query.start_time or datetime.utcnow() - timedelta(days=1),
+                    period_start=query.start_time,
                     period_end=query.end_time or datetime.utcnow(),
                 )
             )
@@ -148,18 +154,24 @@ async def get_metrics_summary(
         memory_values = [s.memory_percent for s in snapshots if s.memory_percent is not None]
         disk_values = [s.disk_percent for s in snapshots if s.disk_percent is not None]
 
-        network_in = sum(
-            iface.get("rx_bytes", 0)
-            for s in snapshots
-            if s.interface_stats
-            for iface in s.interface_stats
-        )
-        network_out = sum(
-            iface.get("tx_bytes", 0)
-            for s in snapshots
-            if s.interface_stats
-            for iface in s.interface_stats
-        )
+        # Interval traffic, not lifetime sums: deltas between consecutive
+        # snapshots per interface; NULL interface_stats breaks the pair chain
+        # and one-sided interfaces contribute nothing.
+        network_in = 0
+        network_out = 0
+        prev: Dict[str, Dict[str, int]] | None = None
+        for s in snapshots:
+            if not s.interface_stats:
+                prev = None
+                continue
+            cur = {i["name"]: i for i in s.interface_stats}
+            if prev is not None:
+                for name, iface in cur.items():
+                    p = prev.get(name)
+                    if p is not None:
+                        network_in += max(0, iface.get("rx_bytes", 0) - p.get("rx_bytes", 0))
+                        network_out += max(0, iface.get("tx_bytes", 0) - p.get("tx_bytes", 0))
+            prev = cur
 
         mail_inbound = sum(
             s.mail_inbound_count or 0 for s in snapshots

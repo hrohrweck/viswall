@@ -4,7 +4,7 @@ import ipaddress
 import logging
 from pydantic import BaseModel, Field, IPvAnyNetwork, field_validator, model_validator
 from typing import Optional, List, Dict, Any, Literal
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 
 
@@ -840,6 +840,16 @@ class MetricsQuery(BaseModel):
     granularity: str = "5m"  # 1m, 5m, 1h, 1d
 
     _naive_utc = field_validator("start_time", "end_time")(to_naive_utc)
+
+    @model_validator(mode="after")
+    def _cap_query_window(self):
+        # Resource guard: unbounded start times scanned the whole metric_snapshots table.
+        now = datetime.utcnow()  # single read: two reads measure 30d + microseconds on the default path
+        if self.start_time is None:
+            self.start_time = now - timedelta(days=30)
+        if (self.end_time or now) - self.start_time > timedelta(days=30):
+            raise ValueError("Query window must not exceed 30 days")
+        return self
 
 
 class MetricsSummary(BaseModel):
