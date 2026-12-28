@@ -854,6 +854,10 @@ class NFTablesManager:
 
             if proc.returncode != 0 and isolated:
                 print(f"nftables validation failed: {stderr.decode()}")
+                # The rejected ruleset is on disk right now — persist.service
+                # would load it at the next boot. Put the last-good conf back.
+                if last_good.exists():
+                    shutil.copy2(last_good, conf_path)
                 return False
             if not isolated:
                 logger.warning(

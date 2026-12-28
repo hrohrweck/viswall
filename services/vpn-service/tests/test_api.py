@@ -4,13 +4,17 @@ contract (the body-vs-query regression), and keygen output shape."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import importlib
 import os
 import secrets
 import subprocess
+import time
+from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -44,8 +48,16 @@ AUTH_PROTECTED = [
 
 
 @pytest.fixture
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_systemctl) -> TestClient:
-    """TestClient over the real app with a per-test manager bound to tmp_path."""
+def client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_systemctl
+) -> Iterator[TestClient]:
+    """TestClient over the real app with a per-test manager bound to tmp_path.
+
+    Entered as a context manager so every request of one test shares a single
+    portal (single event loop): ``_apply_lock`` is a loop-bound asyncio
+    primitive, so it is also swapped for a fresh lock per test (production
+    runs one loop for the process lifetime and never rebinds).
+    """
     mgr = WgClientManager(
         interface="client",
         wg_service="wg-quick@client",
@@ -54,7 +66,9 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_systemctl) -> T
     )
     monkeypatch.setattr(mgr, "_systemctl", fake_systemctl)
     monkeypatch.setattr(api_module, "manager", mgr)
-    return TestClient(api_module.app)
+    monkeypatch.setattr(api_module, "_apply_lock", asyncio.Lock())
+    with TestClient(api_module.app) as test_client:
+        yield test_client
 
 
 # -- auth matrix ---------------------------------------------------------------
@@ -253,6 +267,53 @@ def test_start_when_unsupported_protocol(client: TestClient, instance_key: str) 
     )
     assert response.status_code == 400
     assert "unsupported protocol" in response.json()["detail"]
+
+
+# -- mutation serialization (_apply_lock) ----------------------------------------
+
+
+def test_stop_and_apply_concurrent_requests_serialize(
+    client: TestClient, instance_key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """/vpn/stop and /vpn/apply must never interleave: both run manager work
+    in worker threads, so without _apply_lock a restart can race a
+    disable/stop and resurrect the unit the stop just brought down."""
+    events: list[str] = []
+
+    def fake_stop() -> None:
+        events.append("stop-begin")
+        time.sleep(0.05)  # simulated unit work: forces overlap without the lock
+        events.append("stop-end")
+
+    def fake_apply(model: WgClientConfig) -> None:
+        events.append("apply-begin")
+        events.append("apply-end")
+
+    monkeypatch.setattr(api_module.manager, "stop", fake_stop)
+    monkeypatch.setattr(api_module.manager, "apply", fake_apply)
+
+    async def fire_both() -> tuple[httpx.Response, httpx.Response]:
+        headers = {"X-Instance-Key": instance_key}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_module.app),
+            base_url="http://test",
+        ) as http:
+            return await asyncio.gather(
+                http.post(
+                    "/vpn/stop", json={"protocol": "wireguard"}, headers=headers
+                ),
+                http.post("/vpn/apply", json=APPLY_BODY, headers=headers),
+            )
+
+    stop_response, apply_response = asyncio.run(fire_both())
+    assert stop_response.status_code == 200
+    assert apply_response.status_code == 200
+    # begin/end pairs complete back-to-back; which operation went first is
+    # scheduler luck — the interleave is the bug.
+    assert events in (
+        ["stop-begin", "stop-end", "apply-begin", "apply-end"],
+        ["apply-begin", "apply-end", "stop-begin", "stop-end"],
+    )
 
 
 # -- /vpn/status -----------------------------------------------------------------

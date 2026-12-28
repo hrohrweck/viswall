@@ -229,14 +229,18 @@ async def _mail_stats(db: AsyncSession, instance: Instance) -> dict | None:
         return None
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(f"{endpoint}/stats")
+            resp = await client.get(
+                f"{endpoint}/stats",
+                headers={"X-Instance-Key": instance.api_key or ""},
+            )
             resp.raise_for_status()
             data = resp.json()
             mail = data.get("mail")
             if not mail:
                 return None
             return {"queue_length": data.get("queue_length"), **mail}
-    except Exception:
+    except Exception as e:
+        logger.warning("mail /stats fetch failed for instance %s: %s", instance.id, e)
         return None
 
 
