@@ -366,6 +366,17 @@ class GuardrailContext:
     wan_ip: str
 
 
+def _list_netplan_dir(directory: str) -> list[Path]:
+    """List a netplan dir; an unlistable one fails closed (guardrail 4)."""
+    try:
+        return list(Path(directory).iterdir())
+    except OSError as exc:
+        raise WanGuardrailRefused(
+            f"cannot list netplan directory {directory}: {exc}; refusing to "
+            "automate any interface (guardrail 4 fail-closed)"
+        ) from exc
+
+
 def _netplan_interface_names(directory: str) -> set[str]:
     """Interface names configured across all *.yaml files in a netplan dir.
 
@@ -380,7 +391,7 @@ def _netplan_interface_names(directory: str) -> set[str]:
     netplan_dir = Path(directory)
     if not netplan_dir.is_dir():
         return names
-    for path in netplan_dir.iterdir():
+    for path in _list_netplan_dir(directory):
         if path.suffix not in (".yaml", ".yml"):
             continue
         try:
@@ -435,6 +446,19 @@ def check_wan_guardrails(ctx: GuardrailContext) -> None:
             )
 
     known = _netplan_interface_names(ctx.netplan_dir)
+    if not known and ctx.netplan_dir:
+        netplan_dir = Path(ctx.netplan_dir)
+        has_yaml = netplan_dir.is_dir() and any(
+            path.suffix in (".yaml", ".yml") for path in _list_netplan_dir(ctx.netplan_dir)
+        )
+        if has_yaml:
+            # Fail closed: the parser assumes 4-space indentation, so an
+            # empty result may mean unparseable files, not an empty host.
+            raise WanGuardrailRefused(
+                f"netplan files exist in {ctx.netplan_dir} but no interface "
+                "names could be parsed from them; refusing to automate any "
+                "interface (guardrail 4 fail-closed)"
+            )
     if known:
         for cfg in ctx.desired:
             if cfg.name not in known:
@@ -831,7 +855,6 @@ async def apply_interfaces(config: AgentConfig, request: ApplyRequest) -> ApplyR
             continue
         rc, _out, err = await run_ip(config, *step.argv)
         ok = rc == 0
-        success = success and ok
         changes.append(
             ApplyChange(
                 interface=step.interface,
@@ -840,19 +863,26 @@ async def apply_interfaces(config: AgentConfig, request: ApplyRequest) -> ApplyR
                 ok=ok,
             )
         )
+        if not ok:
+            # Later steps assume state the plan no longer has; netplan must
+            # not persist a half-applied host (a reboot would enforce it).
+            success = False
+            break
 
-    netplan_written = write_netplan(config.netplan_path, rendered)
-    if not netplan_written and config.netplan_path:
-        changes.append(
-            ApplyChange(
-                interface="*",
-                action="netplan",
-                detail=f"netplan file not written ({config.netplan_path} unavailable); "
-                "changes are live-only",
-                ok=False,
+    netplan_written = False
+    if success:
+        netplan_written = write_netplan(config.netplan_path, rendered)
+        if not netplan_written and config.netplan_path:
+            changes.append(
+                ApplyChange(
+                    interface="*",
+                    action="netplan",
+                    detail=f"netplan file not written ({config.netplan_path} unavailable); "
+                    "changes are live-only",
+                    ok=False,
+                )
             )
-        )
-        success = False
+            success = False
 
     return ApplyResult(
         success=success,
